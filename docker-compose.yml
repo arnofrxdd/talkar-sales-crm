@@ -14,6 +14,7 @@ services:
       - HOST=0.0.0.0
       - DOMAIN=salescrm.talkar.in
       - DATABASE_URL=file:/app/data/sales.db
+      - TALKAR_API_KEY=${TALKAR_API_KEY}
     volumes:
       # Persistent SQLite volume for zero data loss across container updates
       - talkar_sales_data:/app/data
