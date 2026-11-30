@@ -603,7 +603,12 @@ export class SalesService {
     }
 
     const cleanPhone = sanitizePhone(lead.phone);
-    const apiKey = process.env.TALKAR_API_KEY || 'dgr_mhbjuBQqjlZS1AWJ12_SjWd9d_YmmOvGYJtSwQ_UCtY';
+    if (!cleanPhone || !/^\+91[6-9]\d{9}$/.test(cleanPhone)) {
+      throw new Error(`Invalid phone number: "${lead.phone}". Must be a valid 10-digit mobile number.`);
+    }
+
+    const apiKey = process.env.TALKAR_API_KEY;
+    if (!apiKey) throw new Error("TALKAR_API_KEY is not configured in environment");
     const workflowId = 125; // Default for Prestige Luxury Estates
     const fromPhoneNumberId = 14; // Default outbound DID (+918031453020)
 
