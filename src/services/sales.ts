@@ -29,8 +29,28 @@ export interface ScheduleCallbackInput {
 
 function parseFlexibleCallbackDate(timeStr?: string): Date | null {
   if (!timeStr) return null;
-  const str = timeStr.trim().toLowerCase();
-  const d = new Date(timeStr);
+  const trimmed = timeStr.trim();
+  const str = trimmed.toLowerCase();
+
+  // Handle "in X minutes" / "in X hours"
+  const relMatch = str.match(/\bin\s+(\d+)\s*(min|mins|minute|minutes|hr|hrs|hour|hours)\b/i);
+  if (relMatch) {
+    const qty = parseInt(relMatch[1], 10);
+    const unit = relMatch[2].toLowerCase();
+    const ms = unit.startsWith('h') ? qty * 3600_000 : qty * 60_000;
+    return new Date(Date.now() + ms);
+  }
+
+  // Strip redundant AM/PM on 24-hour strings like "2026-12-20 19:18 PM" -> "2026-12-20T19:18:00+05:30"
+  const isoLike = trimmed.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(?:AM|PM))?$/i);
+  if (isoLike) {
+    const [, datePart, hhRaw, mm, ss = '00'] = isoLike;
+    const hh = hhRaw.padStart(2, '0');
+    const parsed = new Date(`${datePart}T${hh}:${mm}:${ss}+05:30`);
+    if (!isNaN(parsed.getTime())) return parsed;
+  }
+
+  const d = new Date(trimmed);
   if (!isNaN(d.getTime())) return d;
 
   const now = new Date();
@@ -40,7 +60,7 @@ function parseFlexibleCallbackDate(timeStr?: string): Date | null {
     baseDate.setDate(now.getDate() + 1);
   } else if (str.includes('day after')) {
     baseDate.setDate(now.getDate() + 2);
-  } else {
+  } else if (!str.includes('today')) {
     return null;
   }
 
