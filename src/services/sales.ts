@@ -609,8 +609,12 @@ export class SalesService {
 
     const apiKey = process.env.TALKAR_API_KEY;
     if (!apiKey) throw new Error("TALKAR_API_KEY is not configured in environment");
-    const workflowId = 125; // Default for Prestige Luxury Estates
-    const fromPhoneNumberId = 14; // Default outbound DID (+918031453020)
+    const WORKFLOW_BY_SLUG: Record<string, number> = {
+      'prestige-group': 125,
+      'smart-ceramic': 147,
+    };
+    const workflowId = company.workflowId ?? WORKFLOW_BY_SLUG[companySlug] ?? 125;
+    const fromPhoneNumberId = company.fromPhoneNumberId ?? 14; // Default outbound DID (+918031453020)
 
     const payload = {
       jsonrpc: '2.0',

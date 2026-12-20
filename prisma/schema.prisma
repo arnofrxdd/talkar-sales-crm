@@ -28,6 +28,10 @@ model Company {
   offeringNoun    String        @default("Product") // e.g. "Unit / Configuration", "Treatment", "SaaS Tier"
   appointmentNoun String        @default("Appointment") // e.g. "Site Visit", "Doctor Consultation", "Live Screen Demo"
   
+  // Talkar Voice AI Outbound Config
+  workflowId        Int?
+  fromPhoneNumberId Int?
+  
   offerings       Offering[]
   leads           Lead[]
   appointments    Appointment[]

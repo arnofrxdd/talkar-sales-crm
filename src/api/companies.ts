@@ -66,6 +66,8 @@ companiesRouter.post('/', async (req: Request, res: Response) => {
       currency,
       offeringNoun,
       appointmentNoun,
+      workflowId,
+      fromPhoneNumberId,
       initialOfferings,
     } = req.body;
 
@@ -106,6 +108,8 @@ companiesRouter.post('/', async (req: Request, res: Response) => {
         currency: currency || 'INR',
         offeringNoun: defaultOfferingNoun,
         appointmentNoun: defaultAppointmentNoun,
+        workflowId: workflowId != null ? Number(workflowId) : null,
+        fromPhoneNumberId: fromPhoneNumberId != null ? Number(fromPhoneNumberId) : null,
       },
     });
 
@@ -128,6 +132,32 @@ companiesRouter.post('/', async (req: Request, res: Response) => {
     }
 
     res.status(201).json({ success: true, company });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// PATCH /api/companies/:slug - Update company settings (e.g. workflowId)
+companiesRouter.patch('/:slug', async (req: Request, res: Response) => {
+  try {
+    const { slug } = req.params;
+    const { workflowId, fromPhoneNumberId, name, tagline, description, phone, email, website, city } = req.body;
+    const data: Record<string, any> = {};
+    if (workflowId !== undefined) data.workflowId = workflowId === null ? null : Number(workflowId);
+    if (fromPhoneNumberId !== undefined) data.fromPhoneNumberId = fromPhoneNumberId === null ? null : Number(fromPhoneNumberId);
+    if (name !== undefined) data.name = name;
+    if (tagline !== undefined) data.tagline = tagline;
+    if (description !== undefined) data.description = description;
+    if (phone !== undefined) data.phone = phone;
+    if (email !== undefined) data.email = email;
+    if (website !== undefined) data.website = website;
+    if (city !== undefined) data.city = city;
+
+    const company = await prisma.company.update({
+      where: { slug },
+      data,
+    });
+    res.json({ success: true, company });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err.message });
   }

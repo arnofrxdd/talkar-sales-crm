@@ -1176,7 +1176,7 @@
         });
         const data = await res.json();
         if (data.success) {
-          showToast(`🚀 Call dispatched to ${leadName || 'prospect'}! Agent Aditya is dialing.`, 'success');
+          showToast(`🚀 Call dispatched to ${leadName || 'prospect'}! Voice AI is dialing.`, 'success');
         } else {
           showToast(`Call failed: ${data.error || 'Server error'}`, 'error');
         }
