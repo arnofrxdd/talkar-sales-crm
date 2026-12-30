@@ -610,9 +610,11 @@ export class SalesService {
     let callDisp = body.disposition || body.call_disposition || body.mapped_call_disposition || extracted.call_disposition || extracted.mapped_call_disposition;
     const callOut = body.call_outcome || extracted.call_outcome;
     const runIdStr = String(body.workflow_run_id || body.run_id || '').trim();
-    if (!callDisp && !callOut && /^\d+$/.test(runIdStr) && process.env.TALKAR_API_KEY) {
+
+    const fetchTalkarDisposition = async (rid: string): Promise<string | undefined> => {
+      if (!/^\d+$/.test(rid) || !process.env.TALKAR_API_KEY) return undefined;
       try {
-        const mcpUrl = process.env.TALKAR_MCP_URL || 'https://talkar.in/api/v1/mcp';
+        const mcpUrl = process.env.TALKAR_MCP_URL || 'https://talkar.in/api/v1/mcp/';
         const r = await fetch(mcpUrl, {
           method: 'POST',
           headers: {
@@ -624,7 +626,7 @@ export class SalesService {
             jsonrpc: '2.0',
             id: Date.now(),
             method: 'tools/call',
-            params: { name: 'get_call_details', arguments: { run_id: Number(runIdStr) } },
+            params: { name: 'get_call_details', arguments: { run_id: Number(rid) } },
           }),
         });
         const txt = await r.text();
@@ -632,21 +634,13 @@ export class SalesService {
         const parsed: any = JSON.parse(jsonLine);
         const contentText = parsed?.result?.content?.[0]?.text;
         const details = typeof contentText === 'string' ? JSON.parse(contentText) : parsed?.result;
-        callDisp = details?.disposition || details?.call_disposition || details?.mapped_call_disposition || undefined;
+        return details?.disposition || details?.call_disposition || details?.mapped_call_disposition || undefined;
       } catch {
-        // non-fatal
+        return undefined;
       }
-    }
-    if (appointment) {
-      whatsappService
-        .dispatchEvent({
-          companyId: company.id,
-          leadId: lead.id,
-          eventType: 'appointment_booked',
-          appointment,
-        })
-        .catch((err) => console.error('[WhatsApp] webhook appointment_booked error:', err));
-    } else if (isMissedCallDisposition(callDisp, callOut)) {
+    };
+
+    const handleMissedCallOutcome = async () => {
       whatsappService
         .dispatchEvent({
           companyId: company.id,
@@ -675,6 +669,31 @@ export class SalesService {
           },
         }).catch(() => {});
       }
+    };
+
+    if (!callDisp && !callOut && runIdStr) {
+      callDisp = await fetchTalkarDisposition(runIdStr);
+    }
+
+    if (appointment) {
+      whatsappService
+        .dispatchEvent({
+          companyId: company.id,
+          leadId: lead.id,
+          eventType: 'appointment_booked',
+          appointment,
+        })
+        .catch((err) => console.error('[WhatsApp] webhook appointment_booked error:', err));
+    } else if (isMissedCallDisposition(callDisp, callOut)) {
+      await handleMissedCallOutcome();
+    } else if (!callDisp && !callOut && /^\d+$/.test(runIdStr) && process.env.TALKAR_API_KEY) {
+      // Talkar may finalize disposition 1-3s after firing crm_live_lead_sync
+      setTimeout(async () => {
+        const delayedDisp = await fetchTalkarDisposition(runIdStr);
+        if (isMissedCallDisposition(delayedDisp, undefined)) {
+          await handleMissedCallOutcome();
+        }
+      }, 4000);
     }
 
     return {
