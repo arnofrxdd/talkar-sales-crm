@@ -155,6 +155,11 @@
         <span>Call Schedules</span>
       </button>
 
+      <button onclick="switchView('uilinks')" id="nav-uilinks" class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100/70 transition-all text-left">
+        <i data-lucide="external-link" class="w-4 h-4"></i>
+        <span>UI Links</span>
+      </button>
+
       <button onclick="switchView('campaigns')" id="nav-campaigns" class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100/70 transition-all text-left">
         <i data-lucide="mail" class="w-4 h-4"></i>
         <span>Lead Campaigns</span>
@@ -388,6 +393,20 @@
             <tbody id="schedulesTableBody" class="divide-y divide-slate-100"></tbody>
           </table>
         </div>
+      </div>
+
+      <!-- ===================================================================== -->
+      <!-- VIEW 3C: ENQUIRY UI LINKS                                             -->
+      <!-- ===================================================================== -->
+      <div id="view-uilinks" class="hidden h-full overflow-y-auto custom-scrollbar">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h3 class="text-sm font-bold text-slate-900">Lead Enquiry UI Links</h3>
+            <p class="text-[11px] text-slate-500">Authentic unified channel UIs + custom DB-stored forms for the active account.</p>
+          </div>
+          <button onclick="loadUiLinks()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs">Refresh</button>
+        </div>
+        <div id="uiLinksGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"></div>
       </div>
 
       <!-- ===================================================================== -->
@@ -1130,7 +1149,7 @@
     }
 
     function switchView(viewName) {
-      ['kanban', 'catalog', 'appointments', 'schedules', 'campaigns'].forEach((v) => {
+      ['kanban', 'catalog', 'appointments', 'schedules', 'uilinks', 'campaigns'].forEach((v) => {
         const el = document.getElementById(`view-${v}`);
         const nav = document.getElementById(`nav-${v}`);
         if (el && nav) {
@@ -1144,7 +1163,68 @@
         }
       });
       if (viewName === 'schedules') renderCallSchedules();
+      if (viewName === 'uilinks') loadUiLinks();
       lucide.createIcons();
+    }
+
+    async function loadUiLinks() {
+      const grid = document.getElementById('uiLinksGrid');
+      if (!grid || !activeSlug) return;
+      const origin = window.location.origin;
+      const presets = [
+        { key: 'instagram', title: 'Instagram Lead Form', badge: 'INSTAGRAM', desc: 'Dark Instagram mobile Sponsored Instant Form' },
+        { key: 'meta_ad', title: 'Meta / Facebook Lead Ad', badge: 'META_AD', desc: 'Facebook mobile Lead Ad sheet' },
+        { key: 'google_ad', title: 'Google Search Lead Form', badge: 'GOOGLE_AD', desc: 'Mobile Google Search Sponsored Lead Form' },
+        { key: 'whatsapp_qr', title: 'WhatsApp Business Sheet', badge: 'WHATSAPP_QR', desc: 'Click-to-WhatsApp storefront enquiry UI' },
+        { key: 'website', title: 'Website Callback Form', badge: 'WEBSITE', desc: 'Mobile-first brand quick callback card' },
+      ];
+      let dbForms = [];
+      try {
+        const res = await fetch(`/api/companies/${activeSlug}/enquiry-forms`);
+        const data = await res.json();
+        if (data.success && Array.isArray(data.forms)) dbForms = data.forms;
+      } catch {}
+
+      const byKey = new Map();
+      presets.forEach((p) => byKey.set(p.key, { ...p, isCustom: false }));
+      dbForms.forEach((f) => {
+        const prev = byKey.get(f.formKey);
+        byKey.set(f.formKey, {
+          key: f.formKey,
+          title: f.title || prev?.title || f.formKey,
+          badge: f.sourceTag || prev?.badge || f.formKey.toUpperCase(),
+          desc: f.customHtml ? 'Custom HTML UI (DB-stored)' : (prev?.desc || 'Unified preset UI'),
+          isCustom: Boolean(f.customHtml),
+        });
+      });
+
+      grid.innerHTML = Array.from(byKey.values()).map((item) => {
+        const path = `/enquiry/${activeSlug}/${item.key}`;
+        const fullUrl = `${origin}${path}`;
+        return `
+          <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex flex-col justify-between gap-3">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1.5">
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${item.isCustom ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'}">${escapeHtml(item.badge)}</span>
+                ${item.isCustom ? '<span class="text-[10px] font-semibold text-emerald-700">Custom</span>' : '<span class="text-[10px] text-slate-400">Unified</span>'}
+              </div>
+              <div class="text-xs font-bold text-slate-900">${escapeHtml(item.title)}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(item.desc)}</div>
+              <div class="mt-2 text-[10px] font-mono text-slate-500 bg-slate-50 border border-slate-200 rounded px-2 py-1 truncate">${escapeHtml(path)}</div>
+            </div>
+            <div class="flex items-center gap-2">
+              <a href="${escapeHtml(path)}" target="_blank" class="flex-1 text-center px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold">Open UI</a>
+              <button onclick="copyUiLink('${escapeHtml(fullUrl)}')" class="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold">Copy</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function copyUiLink(url) {
+      navigator.clipboard?.writeText(url).then(
+        () => showToast('Copied UI link: ' + url, 'success'),
+        () => showToast(url, 'info')
+      );
     }
 
     function openLeadWhatsApp(leadId) {
