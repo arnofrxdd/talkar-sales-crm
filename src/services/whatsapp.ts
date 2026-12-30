@@ -405,9 +405,22 @@ export class WhatsAppService {
       ];
       summaryText = `Template ${templateName}: ${params.appointment.type} on ${params.appointment.date} at ${params.appointment.timeSlot} (${params.appointment.reference})`;
     } else if (params.eventType === 'collateral_share') {
+      let matchedOffering = params.offering;
+      if (!matchedOffering) {
+        const offeringsWithBrochure = await prisma.offering.findMany({
+          where: { companyId: company.id, isActive: true, brochureUrl: { not: null } },
+          orderBy: { createdAt: 'asc' },
+          take: 20,
+        });
+        const needLower = String(lead.need || '').toLowerCase();
+        matchedOffering =
+          offeringsWithBrochure.find(
+            (o) => needLower && (needLower.includes(o.title.toLowerCase()) || o.title.toLowerCase().includes(needLower))
+          ) || offeringsWithBrochure[0];
+      }
       const fallbackUrl = company.website || `https://${company.slug}.com`;
-      const brochure = params.offering?.brochureUrl || company.whatsappDefaultBrochureUrl || fallbackUrl;
-      const offeringTitle = params.offering?.title || interest;
+      const brochure = matchedOffering?.brochureUrl || company.whatsappDefaultBrochureUrl || fallbackUrl;
+      const offeringTitle = matchedOffering?.title || interest;
       templateName = 'sales_collateral_share';
       bodyParams = [
         leadName,
