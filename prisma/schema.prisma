@@ -29,12 +29,24 @@ model Company {
   appointmentNoun String        @default("Appointment") // e.g. "Site Visit", "Doctor Consultation", "Live Screen Demo"
   
   // Talkar Voice AI Outbound Config
-  workflowId        Int?
-  fromPhoneNumberId Int?
+  workflowId                 Int?
+  fromPhoneNumberId          Int?
+
+  // Unified WhatsApp Automation Config
+  whatsappEnabled            Boolean       @default(false)
+  whatsappOnNewLead          Boolean       @default(true)
+  whatsappOnMissedCall       Boolean       @default(true)
+  whatsappOnBooking          Boolean       @default(true)
+  whatsappReplyMode          String        @default("human_inbox") // "human_inbox" | "ai_agent" | "template_only"
+  whatsappLanguage           String        @default("en")          // "en" | "hi"
+  whatsappDefaultBrochureUrl String?
+  whatsappPhoneNumberId      String?
   
   offerings       Offering[]
   leads           Lead[]
   appointments    Appointment[]
+  whatsappLogs    WhatsAppMessageLog[]
+  enquiryForms    EnquiryForm[]
   
   isActive        Boolean       @default(true)
   createdAt       DateTime      @default(now())
@@ -91,10 +103,13 @@ model Lead {
   summary        String?
   notes          String?
   
-  callbackAt     DateTime?
-  callbackReason String?
+  callbackAt          DateTime?
+  callbackReason      String?
+  whatsappOptOut      Boolean   @default(false)
+  whatsappLastInboundAt DateTime?
   
-  appointments   Appointment[]
+  appointments        Appointment[]
+  whatsappLogs        WhatsAppMessageLog[]
   
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
@@ -126,4 +141,45 @@ model Appointment {
 
   @@index([companyId, date])
   @@index([leadId])
+}
+
+model WhatsAppMessageLog {
+  id             String   @id @default(uuid())
+  companyId      String
+  company        Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  leadId         String
+  lead           Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  direction      String   // "OUTBOUND" | "INBOUND"
+  eventType      String   // "new_enquiry" | "missed_call" | "appointment_booked" | "collateral_share" | "inbound_reply" | "manual_reply"
+  templateName   String?
+  messageBody    String
+  metaMessageId  String?
+  status         String   @default("PENDING") // "PENDING" | "SENT" | "DELIVERED" | "READ" | "FAILED" | "SKIPPED"
+  errorMessage   String?
+  idempotencyKey String   @unique
+  createdAt      DateTime @default(now())
+
+  @@index([companyId, leadId, createdAt])
+}
+
+model EnquiryForm {
+  id           String   @id @default(uuid())
+  companyId    String
+  company      Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  formKey      String   // e.g. "website", "instagram", "meta_ad", "custom"
+  theme        String   @default("website") // "website" | "instagram" | "meta_ad" | "custom"
+  sourceTag    String   @default("WEBSITE") // "WEBSITE" | "INSTAGRAM_AD" | "META_AD" | "CAMPAIGN"
+  title        String   @default("Get in Touch")
+  subtitle     String?
+  primaryColor String   @default("#fe6905")
+  ctaText      String   @default("Request Callback")
+  fieldsJson   String   @default("[]") // JSON array of { key, label, placeholder, type, options?, required? }
+  customHtml   String?  // Optional full custom HTML/CSS UI stored in DB
+  autoAiCall   Boolean  @default(false)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([companyId, formKey])
+  @@index([companyId])
 }

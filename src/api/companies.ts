@@ -141,7 +141,25 @@ companiesRouter.post('/', async (req: Request, res: Response) => {
 companiesRouter.patch('/:slug', async (req: Request, res: Response) => {
   try {
     const { slug } = req.params;
-    const { workflowId, fromPhoneNumberId, name, tagline, description, phone, email, website, city } = req.body;
+    const {
+      workflowId,
+      fromPhoneNumberId,
+      name,
+      tagline,
+      description,
+      phone,
+      email,
+      website,
+      city,
+      whatsappEnabled,
+      whatsappOnNewLead,
+      whatsappOnMissedCall,
+      whatsappOnBooking,
+      whatsappReplyMode,
+      whatsappLanguage,
+      whatsappDefaultBrochureUrl,
+      whatsappPhoneNumberId,
+    } = req.body;
     const data: Record<string, any> = {};
     if (workflowId !== undefined) data.workflowId = workflowId === null ? null : Number(workflowId);
     if (fromPhoneNumberId !== undefined) data.fromPhoneNumberId = fromPhoneNumberId === null ? null : Number(fromPhoneNumberId);
@@ -152,6 +170,14 @@ companiesRouter.patch('/:slug', async (req: Request, res: Response) => {
     if (email !== undefined) data.email = email;
     if (website !== undefined) data.website = website;
     if (city !== undefined) data.city = city;
+    if (whatsappEnabled !== undefined) data.whatsappEnabled = Boolean(whatsappEnabled);
+    if (whatsappOnNewLead !== undefined) data.whatsappOnNewLead = Boolean(whatsappOnNewLead);
+    if (whatsappOnMissedCall !== undefined) data.whatsappOnMissedCall = Boolean(whatsappOnMissedCall);
+    if (whatsappOnBooking !== undefined) data.whatsappOnBooking = Boolean(whatsappOnBooking);
+    if (whatsappReplyMode !== undefined) data.whatsappReplyMode = String(whatsappReplyMode);
+    if (whatsappLanguage !== undefined) data.whatsappLanguage = String(whatsappLanguage);
+    if (whatsappDefaultBrochureUrl !== undefined) data.whatsappDefaultBrochureUrl = whatsappDefaultBrochureUrl || null;
+    if (whatsappPhoneNumberId !== undefined) data.whatsappPhoneNumberId = whatsappPhoneNumberId || null;
 
     const company = await prisma.company.update({
       where: { slug },

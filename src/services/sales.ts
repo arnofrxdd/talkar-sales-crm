@@ -1,6 +1,7 @@
 import { prisma } from '../lib/prisma.js';
 import { eventService } from './events.js';
 import { generateReference, sanitizePhone } from './reference.js';
+import { isMissedCallDisposition, whatsappService } from './whatsapp.js';
 
 export interface CheckOfferingsOptions {
   category?: string;
@@ -281,6 +282,15 @@ export class SalesService {
       },
       company.slug
     );
+
+    whatsappService
+      .dispatchEvent({
+        companyId: company.id,
+        leadId: lead.id,
+        eventType: 'appointment_booked',
+        appointment,
+      })
+      .catch((err) => console.error('[WhatsApp] appointment_booked dispatch error:', err));
 
     const voiceScript = `Your ${appointmentType} is scheduled for ${appointment.date} at ${appointment.timeSlot}. Your booking reference code is ${reference.split('').join(' ')}.`;
 
@@ -593,6 +603,28 @@ export class SalesService {
       },
       company.slug
     );
+
+    // Unified WhatsApp automation on post-call outcome (async, non-blocking)
+    const callDisp = body.disposition || body.call_disposition || extracted.call_disposition;
+    const callOut = body.call_outcome || extracted.call_outcome;
+    if (appointment) {
+      whatsappService
+        .dispatchEvent({
+          companyId: company.id,
+          leadId: lead.id,
+          eventType: 'appointment_booked',
+          appointment,
+        })
+        .catch((err) => console.error('[WhatsApp] webhook appointment_booked error:', err));
+    } else if (isMissedCallDisposition(callDisp, callOut)) {
+      whatsappService
+        .dispatchEvent({
+          companyId: company.id,
+          leadId: lead.id,
+          eventType: 'missed_call',
+        })
+        .catch((err) => console.error('[WhatsApp] webhook missed_call error:', err));
+    }
 
     return {
       success: true,

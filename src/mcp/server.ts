@@ -133,6 +133,42 @@ export function createMcpServer(): Server {
             },
           },
         },
+        {
+          name: 'sales_crm_upsert_enquiry_form',
+          description:
+            'Create or update a DB-stored dynamic or custom HTML enquiry form for a company (website, instagram, meta_ad, or custom UI) that submits to the unified CRM + WhatsApp + AI Call pipeline.',
+          inputSchema: {
+            type: 'object',
+            required: ['company_slug', 'form_key'],
+            properties: {
+              company_slug: { type: 'string', description: 'Company slug' },
+              form_key: { type: 'string', description: 'Form key e.g. "website", "instagram", "meta_ad", "custom"' },
+              theme: { type: 'string', description: '"website" | "instagram" | "meta_ad" | "custom"' },
+              source_tag: { type: 'string', description: 'Lead source tag e.g. "INSTAGRAM_AD", "WEBSITE", "META_AD"' },
+              title: { type: 'string', description: 'Form headline' },
+              subtitle: { type: 'string', description: 'Form subheadline' },
+              primary_color: { type: 'string', description: 'Hex brand color e.g. "#fe6905"' },
+              cta_text: { type: 'string', description: 'Submit button text' },
+              fields: {
+                type: 'array',
+                description: 'Dynamic fields mapped to unified keys (need, budget, timeline, city, email, notes)',
+              },
+              custom_html: { type: 'string', description: 'Optional full custom HTML/CSS form with data-talkar-enquiry attribute' },
+              auto_ai_call: { type: 'boolean', description: 'Whether submitting this form also triggers an immediate Talkar AI Voice Call' },
+            },
+          },
+        },
+        {
+          name: 'sales_crm_list_enquiry_forms',
+          description: 'List all DB-stored enquiry forms and embed URLs for a company.',
+          inputSchema: {
+            type: 'object',
+            required: ['company_slug'],
+            properties: {
+              company_slug: { type: 'string', description: 'Company slug' },
+            },
+          },
+        },
       ],
     };
   });
@@ -272,6 +308,53 @@ export function createMcpServer(): Server {
         const result = await salesService.lookupLead(company_slug, query);
         return {
           content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+        };
+      }
+
+      if (name === 'sales_crm_upsert_enquiry_form') {
+        const a = args as any;
+        const company = await prisma.company.findUnique({ where: { slug: a.company_slug } });
+        if (!company) throw new Error(`Company "${a.company_slug}" not found`);
+        const cleanKey = String(a.form_key).toLowerCase().trim().replace(/[^a-z0-9_-]/g, '-');
+        const form = await prisma.enquiryForm.upsert({
+          where: { companyId_formKey: { companyId: company.id, formKey: cleanKey } },
+          create: {
+            companyId: company.id,
+            formKey: cleanKey,
+            theme: a.theme || 'website',
+            sourceTag: String(a.source_tag || cleanKey).toUpperCase(),
+            title: a.title || `Enquire with ${company.name}`,
+            subtitle: a.subtitle || company.tagline || null,
+            primaryColor: a.primary_color || '#fe6905',
+            ctaText: a.cta_text || 'Submit Enquiry',
+            fieldsJson: JSON.stringify(Array.isArray(a.fields) ? a.fields : []),
+            customHtml: a.custom_html ?? null,
+            autoAiCall: Boolean(a.auto_ai_call),
+          },
+          update: {
+            ...(a.theme !== undefined ? { theme: a.theme } : {}),
+            ...(a.source_tag !== undefined ? { sourceTag: String(a.source_tag).toUpperCase() } : {}),
+            ...(a.title !== undefined ? { title: a.title } : {}),
+            ...(a.subtitle !== undefined ? { subtitle: a.subtitle } : {}),
+            ...(a.primary_color !== undefined ? { primaryColor: a.primary_color } : {}),
+            ...(a.cta_text !== undefined ? { ctaText: a.cta_text } : {}),
+            ...(a.fields !== undefined ? { fieldsJson: JSON.stringify(a.fields) } : {}),
+            ...(a.custom_html !== undefined ? { customHtml: a.custom_html } : {}),
+            ...(a.auto_ai_call !== undefined ? { autoAiCall: Boolean(a.auto_ai_call) } : {}),
+          },
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ success: true, form, embedUrl: `/enquiry/${company.slug}/${form.formKey}` }, null, 2) }],
+        };
+      }
+
+      if (name === 'sales_crm_list_enquiry_forms') {
+        const { company_slug } = args as any;
+        const company = await prisma.company.findUnique({ where: { slug: company_slug } });
+        if (!company) throw new Error(`Company "${company_slug}" not found`);
+        const forms = await prisma.enquiryForm.findMany({ where: { companyId: company.id }, orderBy: { createdAt: 'asc' } });
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ success: true, forms: forms.map((f) => ({ ...f, embedUrl: `/enquiry/${company.slug}/${f.formKey}` })) }, null, 2) }],
         };
       }
 

@@ -10,6 +10,7 @@ import { offeringsRouter } from './api/offerings.js';
 import { leadsRouter } from './api/leads.js';
 import { appointmentsRouter, handleScheduleCallback } from './api/appointments.js';
 import { webhooksRouter } from './api/webhooks.js';
+import { enquiryFormsRouter, enquiryPublicRouter } from './api/enquiryForms.js';
 import { eventService } from './services/events.js';
 import { callbackScheduler } from './services/scheduler.js';
 
@@ -89,10 +90,12 @@ app.get('/api/events/leads', (req: Request, res: Response) => {
 // 4. API Endpoints
 app.use('/api/companies/:slug/offerings', offeringsRouter);
 app.use('/api/companies/:slug/leads', leadsRouter);
+app.use('/api/companies/:slug/enquiry-forms', enquiryFormsRouter);
 app.post('/api/companies/:slug/callbacks', handleScheduleCallback);
 app.use('/api/companies/:slug/appointments', appointmentsRouter);
 app.use('/api/companies', companiesRouter);
 app.use('/api/webhooks', webhooksRouter);
+app.use('/enquiry', enquiryPublicRouter);
 
 const DOMAIN = process.env.DOMAIN || 'salescrm.talkar.in';
 const baseUrl = process.env.NODE_ENV === 'production' || DOMAIN ? `https://${DOMAIN}` : `http://localhost:${PORT}`;

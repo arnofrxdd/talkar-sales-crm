@@ -1,0 +1,468 @@
+import { prisma } from '../lib/prisma.js';
+import { eventService } from './events.js';
+
+export type WhatsAppEventType =
+  | 'new_enquiry'
+  | 'missed_call'
+  | 'appointment_booked'
+  | 'collateral_share';
+
+const DEFAULT_PHONE_NUMBER_ID =
+  process.env.META_WA_PHONE_NUMBER_ID || '1314579088403220';
+const DEFAULT_WA_TOKEN =
+  process.env.META_WA_ACCESS_TOKEN ||
+  process.env.TALKAR_META_WA_TOKEN ||
+  '';
+const GRAPH_API_VERSION = process.env.META_WA_API_VERSION || 'v21.0';
+
+const OPT_OUT_REGEX = /^(stop|unsubscribe|opt\s*out|do not message|don't message|not interested|cancel)$/i;
+const MISSED_DISPOSITIONS = new Set([
+  'no_answer',
+  'no-answer',
+  'busy',
+  'voicemail',
+  'not_connected',
+  'failed',
+  'unanswered',
+  'ring_no_answer',
+]);
+
+// In-memory per-recipient spacing to avoid Meta pair rate limits (131056)
+const lastSentByPhone = new Map<string, number>();
+const PAIR_SPACING_MS = 5000;
+
+export function normalizeWhatsAppPhone(raw: string | null | undefined): string | null {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return null;
+  const normalized = digits.length === 10 ? `91${digits}` : digits;
+  if (normalized.length < 10 || normalized.length > 15) return null;
+  return normalized;
+}
+
+export function sanitizeTemplateParam(value: unknown, fallback: string): string {
+  const cleaned = String(value ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const finalVal = cleaned || fallback;
+  return finalVal.slice(0, 120);
+}
+
+export function isWithin24hSession(lastInboundAt: Date | null | undefined, now = new Date()): boolean {
+  if (!lastInboundAt) return false;
+  const diffMs = now.getTime() - new Date(lastInboundAt).getTime();
+  return diffMs >= 0 && diffMs < (23 * 60 + 50) * 60 * 1000;
+}
+
+export function isMissedCallDisposition(disposition: string | null | undefined, callOutcome?: string | null): boolean {
+  const d = String(disposition || '').toLowerCase().trim();
+  const o = String(callOutcome || '').toLowerCase().trim();
+  return MISSED_DISPOSITIONS.has(d) || MISSED_DISPOSITIONS.has(o);
+}
+
+export function isOptOutMessage(text: string | null | undefined): boolean {
+  return OPT_OUT_REGEX.test(String(text || '').trim());
+}
+
+async function waitForPairSpacing(phone: string): Promise<void> {
+  const prev = lastSentByPhone.get(phone);
+  if (prev) {
+    const elapsed = Date.now() - prev;
+    if (elapsed < PAIR_SPACING_MS) {
+      await new Promise((r) => setTimeout(r, PAIR_SPACING_MS - elapsed));
+    }
+  }
+  lastSentByPhone.set(phone, Date.now());
+}
+
+async function sendMetaTemplateWithRetry(params: {
+  phoneNumberId: string;
+  to: string;
+  templateName: string;
+  languageCode: string;
+  bodyParams: string[];
+}): Promise<{ ok: boolean; metaMessageId?: string; error?: string; statusCode?: number }> {
+  if (!DEFAULT_WA_TOKEN) {
+    return { ok: false, error: 'META_WA_ACCESS_TOKEN not configured' };
+  }
+
+  await waitForPairSpacing(params.to);
+
+  const url = `https://graph.facebook.com/${GRAPH_API_VERSION}/${params.phoneNumberId}/messages`;
+  const payload = {
+    messaging_product: 'whatsapp',
+    to: params.to,
+    type: 'template',
+    template: {
+      name: params.templateName,
+      language: { code: params.languageCode },
+      components: [
+        {
+          type: 'body',
+          parameters: params.bodyParams.map((text) => ({ type: 'text', text })),
+        },
+      ],
+    },
+  };
+
+  const backoffs = [0, 2000, 6000, 15000];
+  let lastError = 'Unknown Meta error';
+  let lastStatus = 0;
+
+  for (let attempt = 0; attempt < backoffs.length; attempt++) {
+    if (backoffs[attempt] > 0) {
+      await new Promise((r) => setTimeout(r, backoffs[attempt]));
+    }
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${DEFAULT_WA_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      lastStatus = resp.status;
+      const data: any = await resp.json().catch(() => ({}));
+      if (resp.ok) {
+        return {
+          ok: true,
+          metaMessageId: data?.messages?.[0]?.id,
+          statusCode: resp.status,
+        };
+      }
+      const errCode = data?.error?.code;
+      lastError = data?.error?.message || `HTTP ${resp.status}`;
+      const retryable = resp.status === 429 || resp.status >= 500 || errCode === 130429 || errCode === 131056;
+      if (!retryable) {
+        return { ok: false, error: lastError, statusCode: resp.status };
+      }
+    } catch (err: any) {
+      lastError = err?.message || 'Network error';
+    }
+  }
+  return { ok: false, error: lastError, statusCode: lastStatus };
+}
+
+async function sendMetaFreeformText(params: {
+  phoneNumberId: string;
+  to: string;
+  text: string;
+}): Promise<{ ok: boolean; metaMessageId?: string; error?: string }> {
+  if (!DEFAULT_WA_TOKEN) {
+    return { ok: false, error: 'META_WA_ACCESS_TOKEN not configured' };
+  }
+  await waitForPairSpacing(params.to);
+  const url = `https://graph.facebook.com/${GRAPH_API_VERSION}/${params.phoneNumberId}/messages`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${DEFAULT_WA_TOKEN}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to: params.to,
+      type: 'text',
+      text: { body: params.text.slice(0, 4096) },
+    }),
+  });
+  const data: any = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    return { ok: false, error: data?.error?.message || `HTTP ${resp.status}` };
+  }
+  return { ok: true, metaMessageId: data?.messages?.[0]?.id };
+}
+
+export class WhatsAppService {
+  buildIdempotencyKey(params: {
+    companyId: string;
+    leadId: string;
+    eventType: WhatsAppEventType;
+    appointmentId?: string;
+    offeringId?: string;
+    now?: Date;
+  }): string {
+    const now = params.now || new Date();
+    if (params.eventType === 'new_enquiry') {
+      return `${params.companyId}:${params.leadId}:new_enquiry`;
+    }
+    if (params.eventType === 'missed_call') {
+      const fourHourBucket = Math.floor(now.getTime() / (4 * 60 * 60 * 1000));
+      return `${params.companyId}:${params.leadId}:missed_call:${fourHourBucket}`;
+    }
+    if (params.eventType === 'appointment_booked') {
+      return `${params.companyId}:${params.appointmentId || params.leadId}:booked`;
+    }
+    const tenMinBucket = Math.floor(now.getTime() / (10 * 60 * 1000));
+    return `${params.companyId}:${params.leadId}:brochure:${params.offeringId || 'default'}:${tenMinBucket}`;
+  }
+
+  async dispatchEvent(params: {
+    companyId: string;
+    leadId: string;
+    eventType: WhatsAppEventType;
+    appointment?: {
+      id: string;
+      reference: string;
+      type: string;
+      date: string;
+      timeSlot: string;
+      notes?: string | null;
+    };
+    offering?: {
+      id: string;
+      title: string;
+      brochureUrl?: string | null;
+    };
+  }) {
+    const company = await prisma.company.findUnique({ where: { id: params.companyId } });
+    const lead = await prisma.lead.findUnique({ where: { id: params.leadId } });
+    if (!company || !lead) return { ok: false, status: 'SKIPPED', reason: 'Company or lead not found' };
+
+    if (!company.whatsappEnabled) {
+      return { ok: false, status: 'SKIPPED', reason: 'WhatsApp automation disabled for company' };
+    }
+    if (params.eventType === 'new_enquiry' && !company.whatsappOnNewLead) {
+      return { ok: false, status: 'SKIPPED', reason: 'whatsappOnNewLead disabled' };
+    }
+    if (params.eventType === 'missed_call' && !company.whatsappOnMissedCall) {
+      return { ok: false, status: 'SKIPPED', reason: 'whatsappOnMissedCall disabled' };
+    }
+    if (params.eventType === 'appointment_booked' && !company.whatsappOnBooking) {
+      return { ok: false, status: 'SKIPPED', reason: 'whatsappOnBooking disabled' };
+    }
+
+    const idempotencyKey = this.buildIdempotencyKey({
+      companyId: company.id,
+      leadId: lead.id,
+      eventType: params.eventType,
+      appointmentId: params.appointment?.id,
+      offeringId: params.offering?.id,
+    });
+
+    // Claim idempotency slot atomically
+    let logRow;
+    try {
+      logRow = await prisma.whatsAppMessageLog.create({
+        data: {
+          companyId: company.id,
+          leadId: lead.id,
+          direction: 'OUTBOUND',
+          eventType: params.eventType,
+          messageBody: '',
+          status: 'PENDING',
+          idempotencyKey,
+        },
+      });
+    } catch {
+      return { ok: true, status: 'DEDUPED', reason: 'Duplicate event skipped' };
+    }
+
+    const phone = normalizeWhatsAppPhone(lead.phone);
+    if (!phone) {
+      await prisma.whatsAppMessageLog.update({
+        where: { id: logRow.id },
+        data: { status: 'SKIPPED', errorMessage: 'Invalid phone number' },
+      });
+      return { ok: false, status: 'SKIPPED', reason: 'Invalid phone number' };
+    }
+
+    if (lead.whatsappOptOut || lead.stage === 'LOST') {
+      await prisma.whatsAppMessageLog.update({
+        where: { id: logRow.id },
+        data: { status: 'SKIPPED', errorMessage: 'Lead opted out or marked LOST' },
+      });
+      return { ok: false, status: 'SKIPPED', reason: 'Opted out or LOST' };
+    }
+
+    const leadName = sanitizeTemplateParam(lead.name, 'there');
+    const companyName = sanitizeTemplateParam(company.brand || company.name, 'Our Team');
+    const interest = sanitizeTemplateParam(lead.need || company.offeringNoun, 'our services');
+    const lang = company.whatsappLanguage || 'en';
+    const phoneNumberId = company.whatsappPhoneNumberId || DEFAULT_PHONE_NUMBER_ID;
+
+    let templateName = 'sales_new_enquiry_received';
+    let fallbackTemplate: string | null = null;
+    let bodyParams: string[] = [];
+    let summaryText = '';
+
+    if (params.eventType === 'new_enquiry') {
+      templateName = 'sales_new_enquiry_received';
+      bodyParams = [leadName, interest, companyName];
+      summaryText = `Template ${templateName}: Enquiry welcome for ${interest} (${companyName})`;
+    } else if (params.eventType === 'missed_call') {
+      templateName = 'sales_missed_call_followup';
+      fallbackTemplate = 'talkar_missed_call';
+      bodyParams = [leadName, companyName, interest];
+      summaryText = `Template ${templateName}: Missed call follow-up (${companyName})`;
+    } else if (params.eventType === 'appointment_booked' && params.appointment) {
+      templateName = 'sales_appointment_confirmed';
+      bodyParams = [
+        leadName,
+        sanitizeTemplateParam(params.appointment.type || company.appointmentNoun, 'Appointment'),
+        companyName,
+        sanitizeTemplateParam(params.appointment.reference, 'CONFIRMED'),
+        sanitizeTemplateParam(params.appointment.date, 'Upcoming'),
+        sanitizeTemplateParam(params.appointment.timeSlot, 'Scheduled'),
+        sanitizeTemplateParam(params.appointment.notes, 'Scheduled via Talkar Sales CRM'),
+      ];
+      summaryText = `Template ${templateName}: ${params.appointment.type} on ${params.appointment.date} at ${params.appointment.timeSlot} (${params.appointment.reference})`;
+    } else if (params.eventType === 'collateral_share') {
+      const brochure = params.offering?.brochureUrl || company.whatsappDefaultBrochureUrl || company.website || 'https://talkar.in';
+      const offeringTitle = params.offering?.title || interest;
+      templateName = 'sales_collateral_share';
+      bodyParams = [
+        leadName,
+        companyName,
+        sanitizeTemplateParam(offeringTitle, 'our offerings'),
+        sanitizeTemplateParam(brochure, 'https://talkar.in'),
+      ];
+      summaryText = `Template ${templateName}: Shared ${offeringTitle} (${brochure})`;
+    }
+
+    let sendRes = await sendMetaTemplateWithRetry({
+      phoneNumberId,
+      to: phone,
+      templateName,
+      languageCode: lang,
+      bodyParams,
+    });
+
+    // If newly submitted template is still PENDING approval, fall back to already-approved talkar_missed_call
+    if (!sendRes.ok && fallbackTemplate) {
+      sendRes = await sendMetaTemplateWithRetry({
+        phoneNumberId,
+        to: phone,
+        templateName: fallbackTemplate,
+        languageCode: lang,
+        bodyParams: [leadName],
+      });
+      if (sendRes.ok) {
+        templateName = fallbackTemplate;
+      }
+    }
+
+    const updated = await prisma.whatsAppMessageLog.update({
+      where: { id: logRow.id },
+      data: {
+        templateName,
+        messageBody: summaryText,
+        metaMessageId: sendRes.metaMessageId || null,
+        status: sendRes.ok ? 'SENT' : 'FAILED',
+        errorMessage: sendRes.ok ? null : (sendRes.error || 'Failed to send'),
+      },
+    });
+
+    eventService.broadcast('whatsapp_message', { companySlug: company.slug, leadId: lead.id, log: updated }, company.slug);
+    return { ok: sendRes.ok, status: updated.status, log: updated };
+  }
+
+  async sendManualReply(companySlug: string, leadId: string, text: string) {
+    const company = await prisma.company.findUnique({ where: { slug: companySlug } });
+    const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+    if (!company || !lead || lead.companyId !== company.id) {
+      throw new Error('Lead or company not found');
+    }
+    const phone = normalizeWhatsAppPhone(lead.phone);
+    if (!phone) throw new Error('Lead has invalid phone number');
+    if (lead.whatsappOptOut) throw new Error('Lead has opted out of WhatsApp');
+    if (!isWithin24hSession(lead.whatsappLastInboundAt)) {
+      throw new Error('Outside 24-hour WhatsApp customer session window; use an approved UTILITY template instead.');
+    }
+
+    const cleanText = String(text || '').trim();
+    if (!cleanText) throw new Error('Message text is required');
+
+    const phoneNumberId = company.whatsappPhoneNumberId || DEFAULT_PHONE_NUMBER_ID;
+    const sendRes = await sendMetaFreeformText({ phoneNumberId, to: phone, text: cleanText });
+
+    const log = await prisma.whatsAppMessageLog.create({
+      data: {
+        companyId: company.id,
+        leadId: lead.id,
+        direction: 'OUTBOUND',
+        eventType: 'manual_reply',
+        messageBody: cleanText,
+        metaMessageId: sendRes.metaMessageId || null,
+        status: sendRes.ok ? 'SENT' : 'FAILED',
+        errorMessage: sendRes.ok ? null : sendRes.error || 'Send failed',
+        idempotencyKey: `${company.id}:${lead.id}:manual:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+      },
+    });
+
+    eventService.broadcast('whatsapp_message', { companySlug: company.slug, leadId: lead.id, log }, company.slug);
+    return { success: sendRes.ok, log, error: sendRes.error };
+  }
+
+  async processInboundWebhook(payload: any) {
+    const entries = Array.isArray(payload?.entry) ? payload.entry : [];
+    const processed: any[] = [];
+
+    for (const entry of entries) {
+      for (const change of entry?.changes || []) {
+        const value = change?.value || {};
+        for (const msg of value?.messages || []) {
+          const fromPhone = normalizeWhatsAppPhone(msg?.from);
+          const msgId = String(msg?.id || `${Date.now()}`);
+          const textBody =
+            msg?.text?.body ||
+            msg?.button?.text ||
+            msg?.interactive?.button_reply?.title ||
+            msg?.interactive?.list_reply?.title ||
+            `[${msg?.type || 'message'}]`;
+
+          if (!fromPhone) continue;
+
+          // Match most recently active leads for this phone across companies
+          const suffix = fromPhone.slice(-10);
+          const leads = await prisma.lead.findMany({
+            where: { phone: { endsWith: suffix } },
+            include: { company: true },
+            orderBy: { updatedAt: 'desc' },
+            take: 1,
+          });
+          const lead = leads[0];
+          if (!lead) continue;
+
+          const optOut = isOptOutMessage(textBody);
+          await prisma.lead.update({
+            where: { id: lead.id },
+            data: {
+              whatsappLastInboundAt: new Date(),
+              ...(optOut ? { whatsappOptOut: true } : {}),
+            },
+          });
+
+          const idempotencyKey = `inbound:${msgId}`;
+          const existing = await prisma.whatsAppMessageLog.findUnique({ where: { idempotencyKey } });
+          if (existing) continue;
+
+          const log = await prisma.whatsAppMessageLog.create({
+            data: {
+              companyId: lead.companyId,
+              leadId: lead.id,
+              direction: 'INBOUND',
+              eventType: 'inbound_reply',
+              messageBody: String(textBody).slice(0, 2000),
+              metaMessageId: msgId,
+              status: 'DELIVERED',
+              idempotencyKey,
+            },
+          });
+
+          eventService.broadcast(
+            'whatsapp_message',
+            { companySlug: lead.company.slug, leadId: lead.id, log, optOut },
+            lead.company.slug
+          );
+          processed.push({ leadId: lead.id, companySlug: lead.company.slug, optOut, msgId });
+        }
+      }
+    }
+
+    return { success: true, processedCount: processed.length, processed };
+  }
+}
+
+export const whatsappService = new WhatsAppService();

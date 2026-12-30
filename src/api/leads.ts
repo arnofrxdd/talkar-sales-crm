@@ -3,6 +3,7 @@ import { prisma } from '../lib/prisma.js';
 import { salesService } from '../services/sales.js';
 import { eventService } from '../services/events.js';
 import { sanitizePhone } from '../services/reference.js';
+import { whatsappService } from '../services/whatsapp.js';
 
 export const leadsRouter = Router({ mergeParams: true });
 
@@ -34,6 +35,10 @@ leadsRouter.get('/', async (req: Request, res: Response) => {
       include: {
         appointments: {
           orderBy: { createdAt: 'desc' },
+        },
+        whatsappLogs: {
+          orderBy: { createdAt: 'desc' },
+          take: 25,
         },
       },
       orderBy: { updatedAt: 'desc' },
@@ -75,7 +80,7 @@ leadsRouter.get('/lookup', async (req: Request, res: Response) => {
 leadsRouter.post('/', async (req: Request, res: Response) => {
   try {
     const { slug } = req.params;
-    const { name, phone, email, city, temperature, stage, budget, timeline, need, notes } = req.body;
+    const { name, phone, email, city, temperature, stage, budget, timeline, need, notes, source, autoAiCall } = req.body;
 
     const company = await prisma.company.findUnique({ where: { slug } });
     if (!company) {
@@ -129,9 +134,21 @@ leadsRouter.post('/', async (req: Request, res: Response) => {
           timeline,
           need,
           notes,
-          source: 'MANUAL',
+          source: source ? String(source).toUpperCase() : 'MANUAL',
         },
       });
+
+      // Trigger unified WhatsApp welcome for new enquiries (async, non-blocking)
+      whatsappService
+        .dispatchEvent({ companyId: company.id, leadId: lead.id, eventType: 'new_enquiry' })
+        .catch((err) => console.error('[WhatsApp] new_enquiry dispatch error:', err));
+
+      // Optionally trigger outbound AI Voice Call immediately if requested by EnquiryForm rules
+      if (autoAiCall && company.workflowId) {
+        salesService
+          .triggerAiCall(slug, lead.id)
+          .catch((err) => console.error('[EnquiryForm] autoAiCall error:', err));
+      }
     }
 
     eventService.broadcast('lead_updated', { companySlug: slug, lead }, slug);
@@ -188,5 +205,43 @@ leadsRouter.post('/:id/ai-call', async (req: Request, res: Response) => {
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/companies/:slug/leads/:id/whatsapp/brochure - Send brochure/collateral via WhatsApp UTILITY template
+leadsRouter.post('/:id/whatsapp/brochure', async (req: Request, res: Response) => {
+  try {
+    const { slug, id } = req.params;
+    const { offeringId } = req.body || {};
+    const company = await prisma.company.findUnique({ where: { slug } });
+    const lead = await prisma.lead.findUnique({ where: { id } });
+    if (!company || !lead || lead.companyId !== company.id) {
+      return res.status(404).json({ success: false, error: 'Lead or company not found' });
+    }
+    const offering = offeringId
+      ? await prisma.offering.findUnique({ where: { id: String(offeringId) } })
+      : await prisma.offering.findFirst({ where: { companyId: company.id, isActive: true }, orderBy: { createdAt: 'asc' } });
+
+    const result = await whatsappService.dispatchEvent({
+      companyId: company.id,
+      leadId: lead.id,
+      eventType: 'collateral_share',
+      offering: offering ? { id: offering.id, title: offering.title, brochureUrl: offering.brochureUrl } : undefined,
+    });
+    res.json({ success: result.ok, ...result });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/companies/:slug/leads/:id/whatsapp/reply - Send manual free-form reply inside 24h session window
+leadsRouter.post('/:id/whatsapp/reply', async (req: Request, res: Response) => {
+  try {
+    const { slug, id } = req.params;
+    const { text } = req.body || {};
+    const result = await whatsappService.sendManualReply(slug, id, String(text || ''));
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
   }
 });
