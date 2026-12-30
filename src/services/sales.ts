@@ -607,8 +607,36 @@ export class SalesService {
     );
 
     // Unified WhatsApp automation on post-call outcome (async, non-blocking)
-    const callDisp = body.disposition || body.call_disposition || extracted.call_disposition;
+    let callDisp = body.disposition || body.call_disposition || body.mapped_call_disposition || extracted.call_disposition || extracted.mapped_call_disposition;
     const callOut = body.call_outcome || extracted.call_outcome;
+    const runIdStr = String(body.workflow_run_id || body.run_id || '').trim();
+    if (!callDisp && !callOut && /^\d+$/.test(runIdStr) && process.env.TALKAR_API_KEY) {
+      try {
+        const mcpUrl = process.env.TALKAR_MCP_URL || 'https://talkar.in/api/v1/mcp';
+        const r = await fetch(mcpUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'X-API-Key': process.env.TALKAR_API_KEY,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: Date.now(),
+            method: 'tools/call',
+            params: { name: 'get_call_details', arguments: { run_id: Number(runIdStr) } },
+          }),
+        });
+        const txt = await r.text();
+        const jsonLine = txt.split('\n').find((l) => l.startsWith('data: '))?.slice(6) || txt;
+        const parsed: any = JSON.parse(jsonLine);
+        const contentText = parsed?.result?.content?.[0]?.text;
+        const details = typeof contentText === 'string' ? JSON.parse(contentText) : parsed?.result;
+        callDisp = details?.disposition || details?.call_disposition || details?.mapped_call_disposition || undefined;
+      } catch {
+        // non-fatal
+      }
+    }
     if (appointment) {
       whatsappService
         .dispatchEvent({

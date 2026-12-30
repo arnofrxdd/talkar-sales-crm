@@ -33,6 +33,7 @@ const MISSED_DISPOSITIONS = new Set([
   'failed',
   'unanswered',
   'ring_no_answer',
+  'no_speech',
 ]);
 
 // In-memory per-recipient spacing to avoid Meta pair rate limits (131056)
