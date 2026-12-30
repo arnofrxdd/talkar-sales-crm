@@ -24,17 +24,31 @@ function esc(str: unknown): string {
 }
 
 function defaultFieldsForCompany(company: any): EnquiryFieldDef[] {
+  const offerings = Array.isArray(company.offerings) ? company.offerings : [];
+  const currency = company.currency || 'INR';
+  const needField: EnquiryFieldDef = offerings.length > 0
+    ? {
+        key: 'need',
+        label: `Interested ${company.offeringNoun || 'Product / Service'}`,
+        type: 'select',
+        required: true,
+        options: offerings.map((o: any) =>
+          Number(o.price) > 0 ? `${o.title} (${currency} ${o.price})` : String(o.title)
+        ),
+      }
+    : {
+        key: 'need',
+        label: `Interested ${company.offeringNoun || 'Product / Service'}`,
+        placeholder: `e.g. ${company.offeringNoun || 'Plan / Product'}`,
+        type: 'text',
+        required: false,
+      };
+
   return [
-    {
-      key: 'need',
-      label: `Interested ${company.offeringNoun || 'Product / Service'}`,
-      placeholder: `e.g. ${company.offeringNoun || 'Plan / Product'}`,
-      type: 'text',
-      required: false,
-    },
+    needField,
     {
       key: 'budget',
-      label: `Estimated Budget (${company.currency || 'INR'})`,
+      label: `Estimated Budget (${currency})`,
       placeholder: 'e.g. 5L - 10L',
       type: 'text',
       required: false,
@@ -49,9 +63,9 @@ function defaultFieldsForCompany(company: any): EnquiryFieldDef[] {
     {
       key: 'timeline',
       label: 'Timeline',
-      placeholder: 'e.g. Immediate / This month',
-      type: 'text',
+      type: 'select',
       required: false,
+      options: ['Immediate (This Week)', 'Within 15-30 Days', 'Exploring / Later'],
     },
   ];
 }
@@ -430,7 +444,16 @@ async function handleRenderEnquiry(req: Request, res: Response) {
   try {
     const slug = req.params.slug;
     const formKey = String(req.params.formKey || req.query.source || 'website').toLowerCase().trim();
-    const company = await prisma.company.findUnique({ where: { slug } });
+    const company = await prisma.company.findUnique({
+      where: { slug },
+      include: {
+        offerings: {
+          where: { isActive: true },
+          orderBy: { createdAt: 'asc' },
+          take: 8,
+        },
+      },
+    });
     if (!company) return res.status(404).send('<h1>Company not found</h1>');
 
     const dbForm = await prisma.enquiryForm.findUnique({
@@ -458,7 +481,8 @@ async function handleRenderEnquiry(req: Request, res: Response) {
       }
     }
 
-    const theme = String(req.query.theme || dbForm?.theme || (formKey === 'instagram' ? 'instagram' : formKey === 'meta_ad' ? 'meta_ad' : 'website'));
+    const defaultTheme = ['instagram', 'meta_ad', 'google_ad', 'whatsapp_qr'].includes(formKey) ? formKey : 'website';
+    const theme = String(req.query.theme || dbForm?.theme || defaultTheme);
     const html = renderPresetFormHtml(company, {
       formKey,
       theme,
