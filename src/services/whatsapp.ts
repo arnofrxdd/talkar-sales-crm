@@ -719,7 +719,7 @@ export class WhatsAppService {
                     const catalogText = offs
                       .map((o) => `- ${o.title} (${o.category}): ${o.currency} ${o.price > 0 ? o.price : 'Custom'}`)
                       .join('\n');
-                    const sysPrompt = `You are the helpful WhatsApp sales assistant for ${brandName} (${lead.company.city || 'India'}). ${lead.company.tagline || ''}\nCatalog:\n${catalogText || lead.company.offeringNoun}\nReply in 1-3 short, friendly sentences. Never invent prices not in the catalog. Offer to schedule a ${lead.company.appointmentNoun || 'demo/visit'} if interested.`;
+                    const sysPrompt = `You are the WhatsApp Q&A assistant for ${brandName} (${lead.company.city || 'India'}). ${lead.company.tagline || ''}\nCatalog:\n${catalogText || lead.company.offeringNoun}\nRULES:\n1. ONLY answer product, pricing, and company questions using the Catalog above (1-3 short, friendly sentences). Never invent prices not in the catalog.\n2. NEVER book appointments, schedule calls, ask for a preferred time, or say "I will set it up" / "I have scheduled it".\n3. If the customer asks for a call, callback, quote call, demo, or visit, politely tell them to tap the "Call Me Now" or "Call in 1 Hour" button in the message above (or say our team will reach out).`;
                     const userMsg = `Customer ${lead.name} asked: ${textBody}`;
 
                     let replyMsg = '';
