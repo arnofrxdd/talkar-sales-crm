@@ -13,7 +13,11 @@ const DEFAULT_WA_TOKEN =
   process.env.META_WA_ACCESS_TOKEN ||
   process.env.TALKAR_META_WA_TOKEN ||
   '';
-const GRAPH_API_VERSION = process.env.META_WA_API_VERSION || 'v21.0';
+const GRAPH_API_VERSION = process.env.META_WA_API_VERSION || 'v23.0';
+const N8N_SALES_WHATSAPP_WEBHOOK_URL =
+  process.env.N8N_SALES_WHATSAPP_WEBHOOK_URL === undefined
+    ? 'https://n8n.talkar.in/webhook/universal-sales-whatsapp'
+    : process.env.N8N_SALES_WHATSAPP_WEBHOOK_URL.trim();
 
 const OPT_OUT_REGEX = /^(stop|unsubscribe|opt\s*out|do not message|don't message|not interested|cancel)$/i;
 const MISSED_DISPOSITIONS = new Set([
@@ -75,20 +79,99 @@ async function waitForPairSpacing(phone: string): Promise<void> {
   lastSentByPhone.set(phone, Date.now());
 }
 
+async function sendViaN8nWebhook(body: Record<string, unknown>): Promise<{
+  ok: boolean;
+  metaMessageId?: string;
+  templateUsed?: string;
+  fallbackUsed?: boolean;
+  error?: string;
+  statusCode?: number;
+}> {
+  if (!N8N_SALES_WHATSAPP_WEBHOOK_URL) {
+    return { ok: false, error: 'N8N_SALES_WHATSAPP_WEBHOOK_URL disabled' };
+  }
+  const backoffs = [0, 2000, 6000];
+  let lastError = 'n8n webhook error';
+  let lastStatus = 0;
+
+  for (let attempt = 0; attempt < backoffs.length; attempt++) {
+    if (backoffs[attempt] > 0) {
+      await new Promise((r) => setTimeout(r, backoffs[attempt]));
+    }
+    try {
+      const resp = await fetch(N8N_SALES_WHATSAPP_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      lastStatus = resp.status;
+      const data: any = await resp.json().catch(() => ({}));
+      if (resp.ok && (data?.ok !== false && data?.success !== false)) {
+        return {
+          ok: true,
+          metaMessageId: data?.meta_message_id || data?.messages?.[0]?.id,
+          templateUsed: data?.template_name,
+          fallbackUsed: Boolean(data?.fallback_used),
+          statusCode: resp.status,
+        };
+      }
+      lastError = data?.error || data?.message || `n8n HTTP ${resp.status}`;
+      if (resp.status !== 429 && resp.status < 500) {
+        return { ok: false, error: lastError, statusCode: resp.status };
+      }
+    } catch (err: any) {
+      lastError = err?.message || 'n8n network error';
+    }
+  }
+  return { ok: false, error: lastError, statusCode: lastStatus };
+}
+
 async function sendMetaTemplateWithRetry(params: {
   phoneNumberId: string;
   to: string;
   templateName: string;
   languageCode: string;
   bodyParams: string[];
-}): Promise<{ ok: boolean; metaMessageId?: string; error?: string; statusCode?: number }> {
-  if (!DEFAULT_WA_TOKEN) {
-    return { ok: false, error: 'META_WA_ACCESS_TOKEN not configured' };
-  }
-
+  headerParams?: string[];
+  fallbackTemplate?: string | null;
+  fallbackBodyParams?: string[];
+}): Promise<{ ok: boolean; metaMessageId?: string; templateUsed?: string; error?: string; statusCode?: number }> {
   await waitForPairSpacing(params.to);
 
+  if (N8N_SALES_WHATSAPP_WEBHOOK_URL) {
+    const n8nRes = await sendViaN8nWebhook({
+      phone: params.to,
+      phone_number_id: params.phoneNumberId,
+      template_name: params.templateName,
+      language_code: params.languageCode,
+      body_params: params.bodyParams,
+      ...(params.headerParams?.length ? { header_params: params.headerParams } : {}),
+      ...(params.fallbackTemplate ? {
+        fallback_template: params.fallbackTemplate,
+        fallback_body_params: params.fallbackBodyParams || [],
+      } : {}),
+    });
+    if (n8nRes.ok || !DEFAULT_WA_TOKEN) {
+      return n8nRes;
+    }
+  }
+
+  if (!DEFAULT_WA_TOKEN) {
+    return { ok: false, error: 'Neither N8N_SALES_WHATSAPP_WEBHOOK_URL nor META_WA_ACCESS_TOKEN succeeded' };
+  }
+
   const url = `https://graph.facebook.com/${GRAPH_API_VERSION}/${params.phoneNumberId}/messages`;
+  const components: any[] = [];
+  if (params.headerParams?.length) {
+    components.push({
+      type: 'header',
+      parameters: params.headerParams.map((text) => ({ type: 'text', text })),
+    });
+  }
+  components.push({
+    type: 'body',
+    parameters: params.bodyParams.map((text) => ({ type: 'text', text })),
+  });
   const payload = {
     messaging_product: 'whatsapp',
     to: params.to,
@@ -96,12 +179,7 @@ async function sendMetaTemplateWithRetry(params: {
     template: {
       name: params.templateName,
       language: { code: params.languageCode },
-      components: [
-        {
-          type: 'body',
-          parameters: params.bodyParams.map((text) => ({ type: 'text', text })),
-        },
-      ],
+      components,
     },
   };
 
@@ -149,10 +227,22 @@ async function sendMetaFreeformText(params: {
   to: string;
   text: string;
 }): Promise<{ ok: boolean; metaMessageId?: string; error?: string }> {
-  if (!DEFAULT_WA_TOKEN) {
-    return { ok: false, error: 'META_WA_ACCESS_TOKEN not configured' };
-  }
   await waitForPairSpacing(params.to);
+
+  if (N8N_SALES_WHATSAPP_WEBHOOK_URL) {
+    const n8nRes = await sendViaN8nWebhook({
+      phone: params.to,
+      phone_number_id: params.phoneNumberId,
+      text: params.text.slice(0, 4096),
+    });
+    if (n8nRes.ok || !DEFAULT_WA_TOKEN) {
+      return n8nRes;
+    }
+  }
+
+  if (!DEFAULT_WA_TOKEN) {
+    return { ok: false, error: 'Neither N8N_SALES_WHATSAPP_WEBHOOK_URL nor META_WA_ACCESS_TOKEN succeeded' };
+  }
   const url = `https://graph.facebook.com/${GRAPH_API_VERSION}/${params.phoneNumberId}/messages`;
   const resp = await fetch(url, {
     method: 'POST',
@@ -285,6 +375,8 @@ export class WhatsAppService {
     let templateName = 'sales_new_enquiry_received';
     let fallbackTemplate: string | null = null;
     let bodyParams: string[] = [];
+    let headerParams: string[] = [];
+    let fallbackBodyParams: string[] = [];
     let summaryText = '';
 
     if (params.eventType === 'new_enquiry') {
@@ -295,9 +387,11 @@ export class WhatsAppService {
       templateName = 'sales_missed_call_followup';
       fallbackTemplate = 'talkar_missed_call';
       bodyParams = [leadName, companyName, interest];
+      fallbackBodyParams = [leadName];
       summaryText = `Template ${templateName}: Missed call follow-up (${companyName})`;
     } else if (params.eventType === 'appointment_booked' && params.appointment) {
       templateName = 'sales_appointment_confirmed';
+      headerParams = [companyName];
       bodyParams = [
         leadName,
         sanitizeTemplateParam(params.appointment.type || company.appointmentNoun, 'Appointment'),
@@ -327,16 +421,23 @@ export class WhatsAppService {
       templateName,
       languageCode: lang,
       bodyParams,
+      headerParams,
+      fallbackTemplate,
+      fallbackBodyParams,
     });
 
-    // If newly submitted template is still PENDING approval, fall back to already-approved talkar_missed_call
-    if (!sendRes.ok && fallbackTemplate) {
+    if (sendRes.ok && sendRes.templateUsed) {
+      templateName = sendRes.templateUsed;
+    }
+
+    // If newly submitted template is still PENDING approval and direct Graph API fallback is used
+    if (!sendRes.ok && fallbackTemplate && !N8N_SALES_WHATSAPP_WEBHOOK_URL) {
       sendRes = await sendMetaTemplateWithRetry({
         phoneNumberId,
         to: phone,
         templateName: fallbackTemplate,
         languageCode: lang,
-        bodyParams: [leadName],
+        bodyParams: fallbackBodyParams,
       });
       if (sendRes.ok) {
         templateName = fallbackTemplate;
