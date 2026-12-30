@@ -213,7 +213,7 @@ export class SalesService {
         const dup = existingLeads[i];
         const aptCount = await prisma.appointment.count({ where: { leadId: dup.id } });
         if (aptCount === 0) {
-          await prisma.lead.delete({ where: { id: dup.id } }).catch(() => {});
+          await prisma.lead.delete({ where: { id: dup.id } }).catch(() => { });
         }
       }
     }
@@ -634,8 +634,11 @@ export class SalesService {
         const parsed: any = JSON.parse(jsonLine);
         const contentText = parsed?.result?.content?.[0]?.text;
         const details = typeof contentText === 'string' ? JSON.parse(contentText) : parsed?.result;
-        return details?.disposition || details?.call_disposition || details?.mapped_call_disposition || undefined;
-      } catch {
+        const disp = details?.disposition || details?.call_disposition || details?.mapped_call_disposition || undefined;
+        console.log(`[Talkar Disposition] run_id=${rid} -> ${disp ?? 'NONE'}`, details?.error || '');
+        return disp;
+      } catch (err: any) {
+        console.error(`[Talkar Disposition] run_id=${rid} error:`, err?.message || err);
         return undefined;
       }
     };
@@ -667,13 +670,14 @@ export class SalesService {
             callbackAt: nextAt,
             callbackReason: `Auto follow-up #${(lead.followUpCount || 0) + 1} (unanswered)`,
           },
-        }).catch(() => {});
+        }).catch(() => { });
       }
     };
 
     if (!callDisp && !callOut && runIdStr) {
       callDisp = await fetchTalkarDisposition(runIdStr);
     }
+    console.log(`[Call Webhook] slug=${company.slug} runId=${runIdStr} callDisp=${callDisp} callOut=${callOut} appointment=${Boolean(appointment)}`);
 
     if (appointment) {
       whatsappService
