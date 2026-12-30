@@ -1258,9 +1258,29 @@
           <td class="p-3 flex items-center gap-1.5">
             <button onclick="triggerAiCall('${l.id}', '${escapeHtml(l.name)}')" class="px-2 py-1 rounded bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 font-semibold text-[11px]">AI Call Now</button>
             <button onclick="openLeadWhatsApp('${l.id}')" class="px-2 py-1 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 font-semibold text-[11px]">WhatsApp</button>
+            <button onclick="cancelScheduledCallback('${l.id}', '${escapeHtml(l.name)}')" class="px-2 py-1 rounded bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 font-semibold text-[11px]">Cancel</button>
           </td>
         </tr>
       `).join('');
+    }
+
+    async function cancelScheduledCallback(leadId, leadName) {
+      if (!confirm(`Cancel scheduled callback for ${leadName || 'this prospect'}?`)) return;
+      try {
+        const res = await fetch(`/api/companies/${activeSlug}/leads/${leadId}/callback`, {
+          method: 'DELETE',
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast(`Cancelled scheduled callback for ${leadName || 'prospect'}`, 'info');
+          await loadLeads(activeSlug);
+          renderCallSchedules();
+        } else {
+          showToast(data.error || 'Could not cancel callback', 'error');
+        }
+      } catch (err) {
+        showToast('Error cancelling callback: ' + err.message, 'error');
+      }
     }
 
     function openLeadModal(lead) {

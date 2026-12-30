@@ -422,6 +422,7 @@ export class WhatsAppService {
       const brochure = matchedOffering?.brochureUrl || company.whatsappDefaultBrochureUrl || fallbackUrl;
       const offeringTitle = matchedOffering?.title || interest;
       templateName = 'sales_collateral_share';
+      headerParams = [companyName];
       bodyParams = [
         leadName,
         companyName,

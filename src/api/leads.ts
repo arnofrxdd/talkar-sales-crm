@@ -197,6 +197,26 @@ leadsRouter.patch('/:id/stage', async (req: Request, res: Response) => {
   }
 });
 
+// DELETE /api/companies/:slug/leads/:id/callback - Cancel scheduled callback
+leadsRouter.delete('/:id/callback', async (req: Request, res: Response) => {
+  try {
+    const { slug, id } = req.params;
+    const company = await prisma.company.findUnique({ where: { slug } });
+    const existing = await prisma.lead.findUnique({ where: { id } });
+    if (!company || !existing || existing.companyId !== company.id) {
+      return res.status(404).json({ success: false, error: 'Lead or company not found' });
+    }
+    const lead = await prisma.lead.update({
+      where: { id },
+      data: { callbackAt: null, callbackReason: null },
+    });
+    eventService.broadcast('lead_updated', { companySlug: slug, leadId: lead.id, callbackAt: null }, slug);
+    res.json({ success: true, lead });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 // POST /api/companies/:slug/leads/:id/ai-call - Trigger Talkar Voice AI call to lead
 leadsRouter.post('/:id/ai-call', async (req: Request, res: Response) => {
   try {

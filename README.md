@@ -200,3 +200,51 @@ Reload Caddy:
 ```bash
 sudo systemctl reload caddy
 ```
+
+---
+
+## Unified WhatsApp Automation & Authentic Enquiry UIs
+
+### 1. n8n-First WhatsApp Architecture (No Meta Token in `.env`)
+- **Outbound n8n Workflow:** `Universal Sales - Unified WhatsApp Automation` (ID: `zCDphE6Ud38e8Qdk`)
+  - **Webhook:** `POST https://n8n.talkar.in/webhook/universal-sales-whatsapp` (overridable via `N8N_SALES_WHATSAPP_WEBHOOK_URL`)
+  - **Auth:** Uses n8n credential `Bearer Auth account` (`httpBearerAuth`, ID: `A4TlqRpKEb5a6CGY`) for Meta Cloud API (`v23.0`, Phone Number ID `1314579088403220`).
+  - `src/services/whatsapp.ts` calls n8n first and only falls back to direct Meta Graph API if `META_WA_ACCESS_TOKEN` is explicitly set.
+- **Inbound n8n Forwarding:** `Talkar Chat Now Flow` (ID: `TgeFZOzMHUzC3s7D`) forwards inbound Meta WhatsApp webhooks to `POST https://salescrm.talkar.in/api/webhooks/whatsapp-inbound` and skips `Ask OPENAI` for Sales CRM quick-reply buttons.
+
+### 2. Meta `UTILITY` Templates & Quick-Reply Button Routing
+- **`sales_new_enquiry_v2`** (fallback: `sales_new_enquiry_received`):
+  - Sent automatically on new lead creation (`whatsappOnNewLead`).
+  - Quick-Reply buttons: **`Call Me Now`** · **`Send Catalogue`** · **`Call in 1 Hour`**
+- **`sales_missed_call_v2`** (fallback: `sales_missed_call_followup`):
+  - Sent automatically on missed-call post-call webhooks (`no_answer`, `busy`, `voicemail`, `not_connected`, `failed`, `unanswered`, `ring_no_answer`), deduped once per 4 hours (`whatsappOnMissedCall`).
+  - Quick-Reply buttons: **`Call Me Now`** · **`Call in 1 Hour`** · **`Tomorrow 11 AM`**
+- **`sales_appointment_confirmed`**:
+  - Sent automatically on CRM/human-booked appointments (`source !== 'VOICE_AI'`) when `whatsappOnBooking` is enabled (Voice AI bookings skip CRM dispatch to avoid double-sending when Talkar workflows already send confirmation).
+- **`sales_collateral_share`**:
+  - Triggered by **`Send Catalogue`** button or CRM **Send Brochure**. Automatically resolves brochure URL in order: explicit `offering.brochureUrl` → matched/first active `Offering.brochureUrl` in DB → `company.whatsappDefaultBrochureUrl` → `company.website`.
+
+### 3. Inbound Quick-Reply & `whatsappReplyMode` Behavior (`src/services/whatsapp.ts`)
+1. **Quick-Reply Buttons (always active when `whatsappEnabled` is ON):**
+   - `Call Me Now` → immediately calls `salesService.triggerAiCall` + sends WhatsApp confirmation.
+   - `Send Catalogue` → dispatches `collateral_share` (`sales_collateral_share`).
+   - `Call in 1 Hour` / `Tomorrow 11 AM` → schedules `callbackAt` via `salesService.scheduleCallback` (auto-dialed every 30s by `CallbackSchedulerService` in `src/services/scheduler.ts`) + sends WhatsApp confirmation.
+2. **Freeform Inbound Replies (`whatsappReplyMode`):**
+   - `human_inbox` *(default)*: logs message to lead's WhatsApp Chat and opens the 24h reply window.
+   - `auto_ai_callback`: logs message and immediately triggers `salesService.triggerAiCall`.
+   - `off`: ignores inbound messages (opt-outs like `STOP` are always honored).
+
+### 4. Dashboard Controls (`src/ui/dashboard.html`)
+- **WA Settings** (top bar): per-company toggles for `whatsappEnabled`, `whatsappOnNewLead`, `whatsappOnMissedCall`, `whatsappOnBooking`, `whatsappReplyMode`, `whatsappLanguage` (`en`/`hi`), and `whatsappDefaultBrochureUrl`.
+- **WhatsApp Chat & Reply UI** (Lead Modal + Kanban card green WhatsApp icon): chat-bubble timeline, 24h session status badge, and live reply box (`POST /api/companies/:slug/leads/:id/whatsapp/reply`).
+- **Call Schedules** tab: lists all queued `callbackAt` leads with **AI Call Now** and **WhatsApp** actions.
+- **UI Links** tab: one-click **Open UI** and **Copy** for every unified and custom enquiry form.
+
+### 5. Unified Authentic Phone-Based Enquiry UIs (`src/api/enquiryForms.ts`)
+Every account automatically gets mobile-authentic, white-labeled enquiry UIs populated from its own DB profile & active `Offerings`:
+- `/enquiry/:slug/instagram` (`INSTAGRAM`)
+- `/enquiry/:slug/meta_ad` (`META_AD`)
+- `/enquiry/:slug/google_ad` (`GOOGLE_AD`)
+- `/enquiry/:slug/whatsapp_qr` (`WHATSAPP_QR`)
+- `/enquiry/:slug/website` (`WEBSITE`)
+- Custom per-account HTML forms can be upserted via `PUT /api/companies/:slug/enquiry-forms/:formKey` (stored in `EnquiryForm.customHtml`) without affecting the unified presets.
