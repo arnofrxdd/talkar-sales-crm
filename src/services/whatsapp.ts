@@ -29,6 +29,7 @@ const MISSED_DISPOSITIONS = new Set([
   'no-answer',
   'busy',
   'voicemail',
+  'voicemail_detected',
   'not_connected',
   'failed',
   'unanswered',
@@ -66,7 +67,8 @@ export function isWithin24hSession(lastInboundAt: Date | null | undefined, now =
 export function isMissedCallDisposition(disposition: string | null | undefined, callOutcome?: string | null): boolean {
   const d = String(disposition || '').toLowerCase().trim();
   const o = String(callOutcome || '').toLowerCase().trim();
-  return MISSED_DISPOSITIONS.has(d) || MISSED_DISPOSITIONS.has(o);
+  if (MISSED_DISPOSITIONS.has(d) || MISSED_DISPOSITIONS.has(o)) return true;
+  return /voicemail|no_answer|no-answer|busy|unanswered|not_connected|no_speech/.test(`${d} ${o}`);
 }
 
 export function isOptOutMessage(text: string | null | undefined): boolean {
