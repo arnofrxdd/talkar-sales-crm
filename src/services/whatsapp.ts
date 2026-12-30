@@ -18,6 +18,10 @@ const N8N_SALES_WHATSAPP_WEBHOOK_URL =
   process.env.N8N_SALES_WHATSAPP_WEBHOOK_URL === undefined
     ? 'https://n8n.talkar.in/webhook/universal-sales-whatsapp'
     : process.env.N8N_SALES_WHATSAPP_WEBHOOK_URL.trim();
+const N8N_SALES_AI_REPLY_WEBHOOK_URL =
+  process.env.N8N_SALES_AI_REPLY_WEBHOOK_URL === undefined
+    ? 'https://n8n.talkar.in/webhook/universal-sales-ai-reply'
+    : process.env.N8N_SALES_AI_REPLY_WEBHOOK_URL.trim();
 
 const OPT_OUT_REGEX = /^(stop|unsubscribe|opt\s*out|do not message|don't message|not interested|cancel)$/i;
 const MISSED_DISPOSITIONS = new Set([
@@ -708,7 +712,7 @@ export class WhatsAppService {
                 .catch((err) => console.error('[WhatsApp] auto_ai_callback failed:', err?.message || err));
             } else if (lead.company.whatsappReplyMode === 'ai_whatsapp_reply') {
               const openaiKey = process.env.OPENAI_API_KEY || process.env.TALKAR_OPENAI_KEY || '';
-              if (openaiKey && replyToPhone) {
+              if ((N8N_SALES_AI_REPLY_WEBHOOK_URL || openaiKey) && replyToPhone) {
                 prisma.offering
                   .findMany({ where: { companyId: lead.companyId, isActive: true }, orderBy: { createdAt: 'asc' }, take: 10 })
                   .then(async (offs) => {
@@ -716,21 +720,38 @@ export class WhatsAppService {
                       .map((o) => `- ${o.title} (${o.category}): ${o.currency} ${o.price > 0 ? o.price : 'Custom'}`)
                       .join('\n');
                     const sysPrompt = `You are the helpful WhatsApp sales assistant for ${brandName} (${lead.company.city || 'India'}). ${lead.company.tagline || ''}\nCatalog:\n${catalogText || lead.company.offeringNoun}\nReply in 1-3 short, friendly sentences. Never invent prices not in the catalog. Offer to schedule a ${lead.company.appointmentNoun || 'demo/visit'} if interested.`;
-                    const aiResp = await fetch('https://api.openai.com/v1/chat/completions', {
-                      method: 'POST',
-                      headers: { Authorization: `Bearer ${openaiKey}`, 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        model: 'gpt-4.1-mini',
-                        temperature: 0.4,
-                        max_tokens: 180,
-                        messages: [
-                          { role: 'system', content: sysPrompt },
-                          { role: 'user', content: `Customer ${lead.name} asked: ${textBody}` },
-                        ],
-                      }),
-                    });
-                    const aiData: any = await aiResp.json().catch(() => ({}));
-                    const replyMsg = aiData?.choices?.[0]?.message?.content?.trim();
+                    const userMsg = `Customer ${lead.name} asked: ${textBody}`;
+
+                    let replyMsg = '';
+                    if (N8N_SALES_AI_REPLY_WEBHOOK_URL) {
+                      const n8nAi = await fetch(N8N_SALES_AI_REPLY_WEBHOOK_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ system_prompt: sysPrompt, user_message: userMsg }),
+                      });
+                      const n8nData: any = await n8nAi.json().catch(() => ({}));
+                      if (n8nAi.ok && n8nData?.reply) {
+                        replyMsg = String(n8nData.reply).trim();
+                      }
+                    }
+
+                    if (!replyMsg && openaiKey) {
+                      const aiResp = await fetch('https://api.openai.com/v1/chat/completions', {
+                        method: 'POST',
+                        headers: { Authorization: `Bearer ${openaiKey}`, 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          model: 'gpt-4o-mini',
+                          temperature: 0.4,
+                          max_tokens: 180,
+                          messages: [
+                            { role: 'system', content: sysPrompt },
+                            { role: 'user', content: userMsg },
+                          ],
+                        }),
+                      });
+                      const aiData: any = await aiResp.json().catch(() => ({}));
+                      replyMsg = aiData?.choices?.[0]?.message?.content?.trim() || '';
+                    }
                     if (!replyMsg) return;
                     const sendRes = await sendMetaFreeformText({ phoneNumberId: phoneNumId, to: replyToPhone, text: replyMsg });
                     const outLog = await prisma.whatsAppMessageLog.create({
