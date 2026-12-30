@@ -229,6 +229,10 @@
 
         <!-- Action Buttons -->
         <div class="flex items-center gap-2">
+          <button id="waSettingsBtn" onclick="openWhatsAppSettingsModal()" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium flex items-center gap-1.5 shadow-2xs transition-colors" title="WhatsApp Automation Settings">
+            <span id="waSettingsDot" class="w-2 h-2 rounded-full bg-slate-300"></span>
+            <span id="waSettingsLabel">WA Settings</span>
+          </button>
           <button onclick="exportPipelineCSV()" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium flex items-center gap-1 shadow-2xs transition-colors" title="Export pipeline to CSV">
             <i data-lucide="download" class="w-3.5 h-3.5 text-slate-500"></i>
             <span>Export</span>
@@ -754,6 +758,14 @@
         // Keep sidebar menu labels concise and standard so they never wrap onto multiple lines
         document.getElementById('navCatalogLabel').textContent = 'Catalog & Pricing';
         document.getElementById('navAppointmentsLabel').textContent = 'Appointments';
+
+        // Update WA Settings pill indicator
+        const waDot = document.getElementById('waSettingsDot');
+        const waLbl = document.getElementById('waSettingsLabel');
+        if (waDot && waLbl) {
+          waDot.className = currentCompany.whatsappEnabled ? 'w-2 h-2 rounded-full bg-emerald-500' : 'w-2 h-2 rounded-full bg-slate-300';
+          waLbl.textContent = currentCompany.whatsappEnabled ? 'WA: ON' : 'WA: OFF';
+        }
 
         await loadLeads(slug);
         await loadOfferings(slug);
@@ -1467,8 +1479,121 @@
       }, 4000);
     }
 
+    function openWhatsAppSettingsModal() {
+      if (!currentCompany) return;
+      document.getElementById('waEnabledToggle').checked = Boolean(currentCompany.whatsappEnabled);
+      document.getElementById('waNewLeadToggle').checked = currentCompany.whatsappOnNewLead !== false;
+      document.getElementById('waMissedCallToggle').checked = currentCompany.whatsappOnMissedCall !== false;
+      document.getElementById('waBookingToggle').checked = currentCompany.whatsappOnBooking !== false;
+      document.getElementById('waReplyModeSelect').value = currentCompany.whatsappReplyMode || 'human_inbox';
+      document.getElementById('waLanguageSelect').value = currentCompany.whatsappLanguage || 'en';
+      document.getElementById('waBrochureUrlInput').value = currentCompany.whatsappDefaultBrochureUrl || '';
+      document.getElementById('waSettingsModal').classList.remove('hidden');
+    }
+
+    function closeWhatsAppSettingsModal() {
+      document.getElementById('waSettingsModal').classList.add('hidden');
+    }
+
+    async function saveWhatsAppSettings(e) {
+      e.preventDefault();
+      if (!activeSlug) return;
+      const payload = {
+        whatsappEnabled: document.getElementById('waEnabledToggle').checked,
+        whatsappOnNewLead: document.getElementById('waNewLeadToggle').checked,
+        whatsappOnMissedCall: document.getElementById('waMissedCallToggle').checked,
+        whatsappOnBooking: document.getElementById('waBookingToggle').checked,
+        whatsappReplyMode: document.getElementById('waReplyModeSelect').value,
+        whatsappLanguage: document.getElementById('waLanguageSelect').value,
+        whatsappDefaultBrochureUrl: document.getElementById('waBrochureUrlInput').value.trim() || null,
+      };
+      try {
+        const res = await fetch(`/api/companies/${activeSlug}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (data.success && data.company) {
+          currentCompany = data.company;
+          const waDot = document.getElementById('waSettingsDot');
+          const waLbl = document.getElementById('waSettingsLabel');
+          if (waDot && waLbl) {
+            waDot.className = currentCompany.whatsappEnabled ? 'w-2 h-2 rounded-full bg-emerald-500' : 'w-2 h-2 rounded-full bg-slate-300';
+            waLbl.textContent = currentCompany.whatsappEnabled ? 'WA: ON' : 'WA: OFF';
+          }
+          closeWhatsAppSettingsModal();
+          showToast(`WhatsApp automation ${currentCompany.whatsappEnabled ? 'enabled' : 'disabled'} for ${currentCompany.name}`, 'success');
+        } else {
+          showToast(data.error || 'Failed to save WhatsApp settings', 'error');
+        }
+      } catch (err) {
+        showToast('Error saving settings: ' + err.message, 'error');
+      }
+    }
+
     window.onload = init;
   </script>
+
+  <!-- WhatsApp Automation Settings Modal -->
+  <div id="waSettingsModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white border border-slate-200 w-full max-w-md rounded-2xl shadow-xl overflow-hidden p-5">
+      <div class="flex items-center justify-between mb-3.5 pb-2 border-b border-slate-100">
+        <h3 class="font-bold text-sm text-slate-900">WhatsApp Automation Settings</h3>
+        <button onclick="closeWhatsAppSettingsModal()" class="text-slate-400 hover:text-slate-700">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <form onsubmit="saveWhatsAppSettings(event)" class="space-y-3 text-xs">
+        <label class="flex items-center justify-between p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 cursor-pointer">
+          <div>
+            <div class="font-bold text-slate-900">Enable WhatsApp Automation</div>
+            <div class="text-[11px] text-slate-500">Master switch for automatic WhatsApp templates</div>
+          </div>
+          <input type="checkbox" id="waEnabledToggle" class="w-4 h-4 accent-emerald-600">
+        </label>
+        <div class="space-y-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-slate-700 font-medium">New Enquiry Welcome</span>
+            <input type="checkbox" id="waNewLeadToggle" class="w-4 h-4 accent-indigo-600">
+          </label>
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-slate-700 font-medium">Missed Call Follow-up</span>
+            <input type="checkbox" id="waMissedCallToggle" class="w-4 h-4 accent-indigo-600">
+          </label>
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-slate-700 font-medium">Booking Confirmation</span>
+            <input type="checkbox" id="waBookingToggle" class="w-4 h-4 accent-indigo-600">
+          </label>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-slate-600 font-medium mb-1">Inbound Reply Mode</label>
+            <select id="waReplyModeSelect" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-800">
+              <option value="human_inbox">Human Inbox</option>
+              <option value="auto_ai_callback">Auto AI Callback</option>
+              <option value="off">Off</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-600 font-medium mb-1">Language</label>
+            <select id="waLanguageSelect" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-800">
+              <option value="en">English (en)</option>
+              <option value="hi">Hindi (hi)</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="block text-slate-600 font-medium mb-1">Default Brochure / Catalogue URL</label>
+          <input type="url" id="waBrochureUrlInput" placeholder="https://..." class="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-800">
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeWhatsAppSettingsModal()" class="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 font-medium">Cancel</button>
+          <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <!-- Toast Notification Container -->
   <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
