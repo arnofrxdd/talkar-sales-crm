@@ -380,14 +380,16 @@ export class WhatsAppService {
     let summaryText = '';
 
     if (params.eventType === 'new_enquiry') {
-      templateName = 'sales_new_enquiry_received';
+      templateName = 'sales_new_enquiry_v2';
+      fallbackTemplate = 'sales_new_enquiry_received';
       bodyParams = [leadName, interest, companyName];
+      fallbackBodyParams = [leadName, interest, companyName];
       summaryText = `Template ${templateName}: Enquiry welcome for ${interest} (${companyName})`;
     } else if (params.eventType === 'missed_call') {
-      templateName = 'sales_missed_call_followup';
-      fallbackTemplate = 'talkar_missed_call';
+      templateName = 'sales_missed_call_v2';
+      fallbackTemplate = 'sales_missed_call_followup';
       bodyParams = [leadName, companyName, interest];
-      fallbackBodyParams = [leadName];
+      fallbackBodyParams = [leadName, companyName, interest];
       summaryText = `Template ${templateName}: Missed call follow-up (${companyName})`;
     } else if (params.eventType === 'appointment_booked' && params.appointment) {
       templateName = 'sales_appointment_confirmed';
@@ -403,14 +405,15 @@ export class WhatsAppService {
       ];
       summaryText = `Template ${templateName}: ${params.appointment.type} on ${params.appointment.date} at ${params.appointment.timeSlot} (${params.appointment.reference})`;
     } else if (params.eventType === 'collateral_share') {
-      const brochure = params.offering?.brochureUrl || company.whatsappDefaultBrochureUrl || company.website || 'https://talkar.in';
+      const fallbackUrl = company.website || `https://${company.slug}.com`;
+      const brochure = params.offering?.brochureUrl || company.whatsappDefaultBrochureUrl || fallbackUrl;
       const offeringTitle = params.offering?.title || interest;
       templateName = 'sales_collateral_share';
       bodyParams = [
         leadName,
         companyName,
         sanitizeTemplateParam(offeringTitle, 'our offerings'),
-        sanitizeTemplateParam(brochure, 'https://talkar.in'),
+        sanitizeTemplateParam(brochure, fallbackUrl),
       ];
       summaryText = `Template ${templateName}: Shared ${offeringTitle} (${brochure})`;
     }
@@ -527,6 +530,10 @@ export class WhatsAppService {
           if (!lead) continue;
 
           const optOut = isOptOutMessage(textBody);
+          if (lead.company.whatsappReplyMode === 'off' && !optOut) {
+            continue;
+          }
+
           await prisma.lead.update({
             where: { id: lead.id },
             data: {
@@ -552,12 +559,80 @@ export class WhatsAppService {
             },
           });
 
+          let aiCallbackTriggered = false;
+          let buttonAction: string | null = null;
+          const btnNorm = String(textBody).trim().toLowerCase();
+
+          if (!optOut && lead.company.whatsappEnabled) {
+            const phoneNumId = lead.company.whatsappPhoneNumberId || DEFAULT_PHONE_NUMBER_ID;
+            const replyToPhone = normalizeWhatsAppPhone(lead.phone);
+            const brandName = lead.company.brand || lead.company.name;
+
+            if (btnNorm === 'call me now') {
+              buttonAction = 'call_now';
+              aiCallbackTriggered = true;
+              import('./sales.js')
+                .then(({ salesService }) => salesService.triggerAiCall(lead.company.slug, lead.id))
+                .catch((err) => console.error('[WhatsApp] button call_now failed:', err?.message || err));
+              if (replyToPhone) {
+                sendMetaFreeformText({
+                  phoneNumberId: phoneNumId,
+                  to: replyToPhone,
+                  text: `Calling you right now from ${brandName}! Please keep your phone handy.`,
+                }).catch(() => {});
+              }
+            } else if (btnNorm === 'send catalogue' || btnNorm === 'send catalog') {
+              buttonAction = 'send_catalogue';
+              this.dispatchEvent({
+                companyId: lead.companyId,
+                leadId: lead.id,
+                eventType: 'collateral_share',
+              }).catch((err) => console.error('[WhatsApp] button send_catalogue failed:', err?.message || err));
+            } else if (btnNorm === 'call in 1 hour' || btnNorm === 'tomorrow 11 am') {
+              buttonAction = btnNorm === 'call in 1 hour' ? 'schedule_1h' : 'schedule_tomorrow_11am';
+              let targetDate: Date;
+              let humanSlot: string;
+              if (btnNorm === 'call in 1 hour') {
+                targetDate = new Date(Date.now() + 60 * 60 * 1000);
+                humanSlot = 'in 1 hour';
+              } else {
+                // Next day 11:00 AM IST (05:30 UTC)
+                const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+                const tmrwUtc = new Date(Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth(), nowIst.getUTCDate() + 1, 5, 30, 0));
+                targetDate = tmrwUtc;
+                humanSlot = 'tomorrow at 11:00 AM';
+              }
+              import('./sales.js')
+                .then(({ salesService }) =>
+                  salesService.scheduleCallback(lead.company.slug, {
+                    leadPhone: lead.phone,
+                    leadName: lead.name,
+                    callbackTime: targetDate.toISOString(),
+                    reason: `WhatsApp quick reply: ${textBody}`,
+                  })
+                )
+                .catch((err) => console.error('[WhatsApp] button scheduleCallback failed:', err?.message || err));
+              if (replyToPhone) {
+                sendMetaFreeformText({
+                  phoneNumberId: phoneNumId,
+                  to: replyToPhone,
+                  text: `Scheduled! Our ${brandName} advisor will call you ${humanSlot}.`,
+                }).catch(() => {});
+              }
+            } else if (lead.company.whatsappReplyMode === 'auto_ai_callback') {
+              aiCallbackTriggered = true;
+              import('./sales.js')
+                .then(({ salesService }) => salesService.triggerAiCall(lead.company.slug, lead.id))
+                .catch((err) => console.error('[WhatsApp] auto_ai_callback failed:', err?.message || err));
+            }
+          }
+
           eventService.broadcast(
             'whatsapp_message',
-            { companySlug: lead.company.slug, leadId: lead.id, log, optOut },
+            { companySlug: lead.company.slug, leadId: lead.id, log, optOut, aiCallbackTriggered, buttonAction },
             lead.company.slug
           );
-          processed.push({ leadId: lead.id, companySlug: lead.company.slug, optOut, msgId });
+          processed.push({ leadId: lead.id, companySlug: lead.company.slug, optOut, aiCallbackTriggered, buttonAction, msgId });
         }
       }
     }

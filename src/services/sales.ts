@@ -283,14 +283,16 @@ export class SalesService {
       company.slug
     );
 
-    whatsappService
-      .dispatchEvent({
-        companyId: company.id,
-        leadId: lead.id,
-        eventType: 'appointment_booked',
-        appointment,
-      })
-      .catch((err) => console.error('[WhatsApp] appointment_booked dispatch error:', err));
+    if ((input.source || 'VOICE_AI') !== 'VOICE_AI') {
+      whatsappService
+        .dispatchEvent({
+          companyId: company.id,
+          leadId: lead.id,
+          eventType: 'appointment_booked',
+          appointment,
+        })
+        .catch((err) => console.error('[WhatsApp] appointment_booked dispatch error:', err));
+    }
 
     const voiceScript = `Your ${appointmentType} is scheduled for ${appointment.date} at ${appointment.timeSlot}. Your booking reference code is ${reference.split('').join(' ')}.`;
 
