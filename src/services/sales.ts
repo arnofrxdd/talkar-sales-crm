@@ -626,6 +626,27 @@ export class SalesService {
           eventType: 'missed_call',
         })
         .catch((err) => console.error('[WhatsApp] webhook missed_call error:', err));
+
+      // Unified Auto Follow-up Until Closed (opt-in per company; never overwrites explicit callbackAt)
+      if (
+        company.autoFollowUpEnabled &&
+        !lead.whatsappOptOut &&
+        !lead.callbackAt &&
+        ['NEW', 'QUALIFIED'].includes(lead.stage) &&
+        (lead.followUpCount || 0) < 3
+      ) {
+        const { clampToCallingWindowIST } = await import('./scheduler.js');
+        const hoursByAttempt = [2, 24, 72];
+        const delayHours = hoursByAttempt[Math.min(lead.followUpCount || 0, 2)];
+        const nextAt = clampToCallingWindowIST(new Date(Date.now() + delayHours * 60 * 60 * 1000));
+        await prisma.lead.update({
+          where: { id: lead.id },
+          data: {
+            callbackAt: nextAt,
+            callbackReason: `Auto follow-up #${(lead.followUpCount || 0) + 1} (unanswered)`,
+          },
+        }).catch(() => {});
+      }
     }
 
     return {

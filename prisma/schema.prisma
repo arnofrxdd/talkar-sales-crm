@@ -41,6 +41,7 @@ model Company {
   whatsappLanguage           String        @default("en")          // "en" | "hi"
   whatsappDefaultBrochureUrl String?
   whatsappPhoneNumberId      String?
+  autoFollowUpEnabled        Boolean       @default(false)
   
   offerings       Offering[]
   leads           Lead[]
@@ -105,6 +106,7 @@ model Lead {
   
   callbackAt          DateTime?
   callbackReason      String?
+  followUpCount       Int       @default(0)
   whatsappOptOut      Boolean   @default(false)
   whatsappLastInboundAt DateTime?
   

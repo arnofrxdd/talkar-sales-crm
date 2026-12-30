@@ -467,6 +467,9 @@
               <button id="modalBrochureBtn" onclick="sendModalBrochure()" class="text-[10px] text-sky-700 bg-sky-50 hover:bg-sky-100 px-1.5 py-0.5 rounded font-semibold border border-sky-200 flex items-center gap-1 transition-colors" title="Send Brochure via WhatsApp">
                 <i data-lucide="file-text" class="w-3 h-3"></i> Brochure
               </button>
+              <button id="modalQuoteBtn" onclick="sendModalQuote()" class="text-[10px] text-amber-700 bg-amber-50 hover:bg-amber-100 px-1.5 py-0.5 rounded font-semibold border border-amber-200 flex items-center gap-1 transition-colors" title="Send Catalog Price Estimate via WhatsApp">
+                <i data-lucide="receipt" class="w-3 h-3"></i> Send Quote
+              </button>
               <a id="modalCallBtn" href="#" class="text-[10px] text-slate-700 bg-slate-50 hover:bg-slate-100 px-1.5 py-0.5 rounded font-semibold border border-slate-200 flex items-center gap-1 transition-colors">
                 <i data-lucide="phone" class="w-3 h-3"></i> Phone
               </a>
@@ -1176,6 +1179,7 @@
         { key: 'meta_ad', title: 'Meta / Facebook Lead Ad', badge: 'META_AD', desc: 'Facebook mobile Lead Ad sheet' },
         { key: 'google_ad', title: 'Google Search Lead Form', badge: 'GOOGLE_AD', desc: 'Mobile Google Search Sponsored Lead Form' },
         { key: 'whatsapp_qr', title: 'WhatsApp Business Sheet', badge: 'WHATSAPP_QR', desc: 'Click-to-WhatsApp storefront enquiry UI' },
+        { key: 'indiamart', title: 'IndiaMART B2B Lead Form', badge: 'INDIAMART', desc: 'Verified B2B supplier marketplace enquiry UI' },
         { key: 'website', title: 'Website Callback Form', badge: 'WEBSITE', desc: 'Mobile-first brand quick callback card' },
       ];
       let dbForms = [];
@@ -1418,6 +1422,29 @@
         }
       } catch (err) {
         showToast('Error sending reply: ' + err.message, 'error');
+      }
+    }
+
+    async function sendModalQuote() {
+      if (!activeLeadData) return;
+      showToast('Sending WhatsApp price quote...', 'info');
+      try {
+        const res = await fetch(`/api/companies/${activeSlug}/leads/${activeLeadData.id}/whatsapp/quote`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast('Quote sent on WhatsApp!', 'success');
+          await loadLeads(activeSlug);
+          const refreshed = allLeads.find((l) => l.id === activeLeadData.id);
+          if (refreshed) openLeadModal(refreshed);
+        } else {
+          showToast(data.reason || data.error || 'Could not send quote', 'error');
+        }
+      } catch (err) {
+        showToast('Error sending quote: ' + err.message, 'error');
       }
     }
 
@@ -1712,6 +1739,7 @@
       document.getElementById('waNewLeadToggle').checked = currentCompany.whatsappOnNewLead !== false;
       document.getElementById('waMissedCallToggle').checked = currentCompany.whatsappOnMissedCall !== false;
       document.getElementById('waBookingToggle').checked = currentCompany.whatsappOnBooking !== false;
+      document.getElementById('waAutoFollowUpToggle').checked = Boolean(currentCompany.autoFollowUpEnabled);
       document.getElementById('waReplyModeSelect').value = currentCompany.whatsappReplyMode || 'human_inbox';
       document.getElementById('waLanguageSelect').value = currentCompany.whatsappLanguage || 'en';
       document.getElementById('waBrochureUrlInput').value = currentCompany.whatsappDefaultBrochureUrl || '';
@@ -1730,6 +1758,7 @@
         whatsappOnNewLead: document.getElementById('waNewLeadToggle').checked,
         whatsappOnMissedCall: document.getElementById('waMissedCallToggle').checked,
         whatsappOnBooking: document.getElementById('waBookingToggle').checked,
+        autoFollowUpEnabled: document.getElementById('waAutoFollowUpToggle').checked,
         whatsappReplyMode: document.getElementById('waReplyModeSelect').value,
         whatsappLanguage: document.getElementById('waLanguageSelect').value,
         whatsappDefaultBrochureUrl: document.getElementById('waBrochureUrlInput').value.trim() || null,
@@ -1792,12 +1821,17 @@
             <span class="text-slate-700 font-medium">Booking Confirmation</span>
             <input type="checkbox" id="waBookingToggle" class="w-4 h-4 accent-indigo-600">
           </label>
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-slate-700 font-medium">Auto Follow-up Until Closed (2h → 24h → 72h)</span>
+            <input type="checkbox" id="waAutoFollowUpToggle" class="w-4 h-4 accent-indigo-600">
+          </label>
         </div>
         <div class="grid grid-cols-2 gap-2.5">
           <div>
             <label class="block text-slate-600 font-medium mb-1">Inbound Reply Mode</label>
             <select id="waReplyModeSelect" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-800">
               <option value="human_inbox">Human Inbox</option>
+              <option value="ai_whatsapp_reply">AI WhatsApp Reply</option>
               <option value="auto_ai_callback">Auto AI Callback</option>
               <option value="off">Off</option>
             </select>

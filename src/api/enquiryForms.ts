@@ -3,6 +3,7 @@ import { prisma } from '../lib/prisma.js';
 
 export const enquiryFormsRouter = Router({ mergeParams: true });
 export const enquiryPublicRouter = Router();
+export const quotePublicRouter = Router();
 
 export interface EnquiryFieldDef {
   key: 'need' | 'budget' | 'timeline' | 'city' | 'email' | 'notes';
@@ -371,6 +372,29 @@ function renderPresetFormHtml(company: any, config: {
         <div style="font-size:13px;font-weight:700;color:#075E54;margin-bottom:3px">${esc(config.title)}</div>
         <div style="font-size:12px;color:#3b4a54;line-height:1.4">${esc(config.subtitle)}</div>
       </div>`;
+  } else if (theme === 'indiamart') {
+    outerBg = 'background:#e9eef5;';
+    phoneBg = 'background:#f4f6f9;color:#111827;';
+    btnStyle = 'background:#00A699;color:#fff;border-radius:10px;';
+    footerNote = 'Verified Supplier Enquiry · ' + esc(company.name) + ' · ' + city;
+    headerHtml = `
+      ${statusBar(true)}
+      <div style="background:#2E3192;color:#fff;padding:10px 14px;display:flex;align-items:center;justify-content:space-between">
+        <div style="display:flex;align-items:center;gap:10px">
+          <div style="width:32px;height:32px;border-radius:8px;background:#fff;color:#2E3192;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:12px">${initials}</div>
+          <div>
+            <div style="font-size:13.5px;font-weight:700">${esc(company.name)}</div>
+            <div style="font-size:10.5px;color:#a7f3d0">✓ TrustSEAL Verified • ${city}</div>
+          </div>
+        </div>
+        <span style="font-size:10px;font-weight:700;background:rgba(255,255,255,.15);padding:3px 8px;border-radius:999px">B2B</span>
+      </div>`;
+    heroHtml = `
+      <div style="margin:10px 14px 4px;background:#fff;border-radius:12px;padding:12px;border:1px solid #e2e8f0">
+        <div style="font-size:11px;font-weight:700;color:#00A699;text-transform:uppercase;margin-bottom:3px">Get Best Quote • ${esc(company.offeringNoun || 'Bulk & Retail')}</div>
+        <div style="font-size:15px;font-weight:800;color:#0f172a;margin-bottom:4px">${esc(config.title)}</div>
+        <div style="font-size:12px;color:#475569;line-height:1.4">${esc(config.subtitle)}</div>
+      </div>`;
   } else {
     headerHtml = `
       ${statusBar(false)}
@@ -481,7 +505,7 @@ async function handleRenderEnquiry(req: Request, res: Response) {
       }
     }
 
-    const defaultTheme = ['instagram', 'meta_ad', 'google_ad', 'whatsapp_qr'].includes(formKey) ? formKey : 'website';
+    const defaultTheme = ['instagram', 'meta_ad', 'google_ad', 'whatsapp_qr', 'indiamart'].includes(formKey) ? formKey : 'website';
     const theme = String(req.query.theme || dbForm?.theme || defaultTheme);
     const html = renderPresetFormHtml(company, {
       formKey,
@@ -502,3 +526,26 @@ async function handleRenderEnquiry(req: Request, res: Response) {
 
 enquiryPublicRouter.get('/:slug', handleRenderEnquiry);
 enquiryPublicRouter.get('/:slug/:formKey', handleRenderEnquiry);
+
+// Public Unified Quote Page: GET /quote/:slug/:leadId
+quotePublicRouter.get('/:slug/:leadId', async (req: Request, res: Response) => {
+  try {
+    const { slug, leadId } = req.params;
+    const company = await prisma.company.findUnique({
+      where: { slug },
+      include: { offerings: { where: { isActive: true }, orderBy: { createdAt: 'asc' }, take: 12 } },
+    });
+    const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+    if (!company || !lead || lead.companyId !== company.id) {
+      return res.status(404).send('<h1>Quote not found</h1>');
+    }
+    const rows = company.offerings
+      .map(
+        (o) => `<tr><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:600">${esc(o.title)}</td><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#64748b">${esc(o.category)}</td><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:700;text-align:right">${esc(o.currency || company.currency)} ${o.price > 0 ? esc(o.price) : 'On Request'}</td></tr>`
+      )
+      .join('');
+    res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Estimate — ${esc(company.name)}</title></head><body style="margin:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:20px;color:#0f172a"><div style="max-width:680px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;box-shadow:0 12px 30px rgba(15,23,42,.06)"><div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1px solid #e2e8f0;padding-bottom:14px;margin-bottom:16px"><div><h1 style="margin:0;font-size:20px">${esc(company.name)}</h1><div style="font-size:12px;color:#64748b;margin-top:3px">${esc(company.city || '')} ${company.phone ? '• ' + esc(company.phone) : ''}</div></div><span style="font-size:11px;font-weight:700;background:#eef2ff;color:#4338ca;padding:4px 10px;border-radius:999px">PRICE ESTIMATE</span></div><div style="margin-bottom:16px;font-size:13px"><div><strong>Prepared for:</strong> ${esc(lead.name)} (${esc(lead.phone)})</div>${lead.need ? `<div style="margin-top:4px"><strong>Requirement:</strong> ${esc(lead.need)}</div>` : ''}</div><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="background:#f8fafc;text-align:left;font-size:11px;color:#475569;text-transform:uppercase"><th style="padding:8px 12px">Item</th><th style="padding:8px 12px">Category</th><th style="padding:8px 12px;text-align:right">Indicative Rate</th></tr></thead><tbody>${rows}</tbody></table><div style="margin-top:18px;font-size:12px;color:#64748b">Reply on WhatsApp or call ${esc(company.phone || 'our team')} to finalize quantities and dispatch.</div></div></body></html>`);
+  } catch (err: any) {
+    res.status(500).send(`<pre>${esc(err.message)}</pre>`);
+  }
+});

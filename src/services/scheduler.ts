@@ -2,6 +2,23 @@ import { prisma } from '../lib/prisma.js';
 import { salesService } from './sales.js';
 import { eventService } from './events.js';
 
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+export function isWithinCallingHoursIST(date: Date = new Date()): boolean {
+  const ist = new Date(date.getTime() + IST_OFFSET_MS);
+  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  return mins >= 9 * 60 + 30 && mins < 20 * 60; // 9:30 AM - 8:00 PM IST
+}
+
+export function clampToCallingWindowIST(date: Date): Date {
+  if (isWithinCallingHoursIST(date)) return date;
+  const ist = new Date(date.getTime() + IST_OFFSET_MS);
+  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  const addDays = mins >= 20 * 60 ? 1 : 0;
+  // 10:00 AM IST = 04:30 UTC
+  return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + addDays, 4, 30, 0));
+}
+
 export class CallbackSchedulerService {
   private timer: NodeJS.Timeout | null = null;
   private isProcessing = false;
@@ -33,14 +50,16 @@ export class CallbackSchedulerService {
     try {
       const now = new Date();
 
-      // Find all qualified leads across all active companies whose callbackAt is due
+      // Find all open leads (NEW or QUALIFIED, not opted out) whose callbackAt is due
       const dueLeads = await prisma.lead.findMany({
         where: {
-          stage: 'QUALIFIED',
+          stage: { in: ['NEW', 'QUALIFIED'] },
+          whatsappOptOut: false,
           callbackAt: {
             lte: now,
             not: null,
           },
+          company: { isActive: true },
         },
         include: {
           company: true,
@@ -49,6 +68,17 @@ export class CallbackSchedulerService {
 
       if (dueLeads.length === 0) {
         this.isProcessing = false;
+        return;
+      }
+
+      if (!isWithinCallingHoursIST(now)) {
+        const nextSlot = clampToCallingWindowIST(now);
+        for (const lead of dueLeads) {
+          await prisma.lead.update({
+            where: { id: lead.id },
+            data: { callbackAt: nextSlot },
+          }).catch(() => {});
+        }
         return;
       }
 
@@ -70,11 +100,12 @@ export class CallbackSchedulerService {
           const autoNote = `[${timestamp}] 🤖 Autonomous Follow-up AI Call Dispatched (Reason: ${reason})`;
           const updatedNotes = lead.notes ? `${lead.notes}\n${autoNote}` : autoNote;
 
-          // Consume the callback timestamp so it doesn't trigger again
+          // Consume the callback timestamp & increment followUpCount
           await prisma.lead.update({
             where: { id: lead.id },
             data: {
               callbackAt: null,
+              followUpCount: { increment: 1 },
               notes: updatedNotes,
             },
           });

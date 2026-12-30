@@ -386,7 +386,7 @@ export class WhatsAppService {
       fallbackBodyParams = [leadName, interest, companyName];
       summaryText = `Template ${templateName}: Enquiry welcome for ${interest} (${companyName})`;
     } else if (params.eventType === 'missed_call') {
-      templateName = 'sales_missed_call_v2';
+      templateName = 'sales_missed_call_v3';
       fallbackTemplate = 'sales_missed_call_followup';
       bodyParams = [leadName, companyName, interest];
       fallbackBodyParams = [leadName, companyName, interest];
@@ -511,6 +511,74 @@ export class WhatsAppService {
 
     eventService.broadcast('whatsapp_message', { companySlug: company.slug, leadId: lead.id, log }, company.slug);
     return { success: sendRes.ok, log, error: sendRes.error };
+  }
+
+  async sendQuote(companySlug: string, leadId: string, offeringId?: string) {
+    const company = await prisma.company.findUnique({ where: { slug: companySlug } });
+    const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+    if (!company || !lead || lead.companyId !== company.id) {
+      throw new Error('Company or lead not found');
+    }
+    const phone = normalizeWhatsAppPhone(lead.phone);
+    if (!phone) throw new Error('Invalid lead phone number');
+    if (lead.whatsappOptOut) throw new Error('Lead has opted out of WhatsApp');
+
+    const offerings = await prisma.offering.findMany({
+      where: { companyId: company.id, isActive: true },
+      orderBy: { createdAt: 'asc' },
+      take: 12,
+    });
+    const needLower = String(lead.need || '').toLowerCase();
+    const chosen =
+      (offeringId ? offerings.find((o) => o.id === offeringId) : undefined) ||
+      offerings.find((o) => needLower && (needLower.includes(o.title.toLowerCase()) || o.title.toLowerCase().includes(needLower))) ||
+      offerings[0];
+
+    const domain = process.env.DOMAIN || 'salescrm.talkar.in';
+    const quoteUrl = `https://${domain}/quote/${company.slug}/${lead.id}`;
+    const brandName = company.brand || company.name;
+
+    if (isWithin24hSession(lead.whatsappLastInboundAt)) {
+      const lines = (chosen ? [chosen] : offerings.slice(0, 3)).map((o) =>
+        `• ${o.title}: ${o.currency || company.currency} ${o.price > 0 ? o.price : 'On Request'}`
+      );
+      const quoteText = [
+        `Hi ${lead.name || 'there'}, here is your quick estimate from ${brandName}:`,
+        ...(lines.length ? lines : [`• ${lead.need || company.offeringNoun}: Custom Quote`]),
+        `View full quote & details: ${quoteUrl}`,
+      ].join('\n');
+
+      const phoneNumberId = company.whatsappPhoneNumberId || DEFAULT_PHONE_NUMBER_ID;
+      const sendRes = await sendMetaFreeformText({ phoneNumberId, to: phone, text: quoteText });
+      const log = await prisma.whatsAppMessageLog.create({
+        data: {
+          companyId: company.id,
+          leadId: lead.id,
+          direction: 'OUTBOUND',
+          eventType: 'quote_share',
+          messageBody: quoteText,
+          metaMessageId: sendRes.metaMessageId || null,
+          status: sendRes.ok ? 'SENT' : 'FAILED',
+          errorMessage: sendRes.ok ? null : sendRes.error || 'Send failed',
+          idempotencyKey: `${company.id}:${lead.id}:quote:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+        },
+      });
+      eventService.broadcast('whatsapp_message', { companySlug: company.slug, leadId: lead.id, log }, company.slug);
+      return { success: sendRes.ok, mode: '24h_freeform', quoteUrl, log, error: sendRes.error };
+    }
+
+    // Outside 24h window: send approved UTILITY template pointing to the live quote page
+    const res = await this.dispatchEvent({
+      companyId: company.id,
+      leadId: lead.id,
+      eventType: 'collateral_share',
+      offering: {
+        id: chosen?.id || 'quote',
+        title: `${chosen?.title || lead.need || company.offeringNoun} Quote`,
+        brochureUrl: quoteUrl,
+      },
+    });
+    return { success: res.ok, mode: 'utility_template', quoteUrl, ...res };
   }
 
   async processInboundWebhook(payload: any) {
@@ -638,6 +706,50 @@ export class WhatsAppService {
               import('./sales.js')
                 .then(({ salesService }) => salesService.triggerAiCall(lead.company.slug, lead.id))
                 .catch((err) => console.error('[WhatsApp] auto_ai_callback failed:', err?.message || err));
+            } else if (lead.company.whatsappReplyMode === 'ai_whatsapp_reply') {
+              const openaiKey = process.env.OPENAI_API_KEY || process.env.TALKAR_OPENAI_KEY || '';
+              if (openaiKey && replyToPhone) {
+                prisma.offering
+                  .findMany({ where: { companyId: lead.companyId, isActive: true }, orderBy: { createdAt: 'asc' }, take: 10 })
+                  .then(async (offs) => {
+                    const catalogText = offs
+                      .map((o) => `- ${o.title} (${o.category}): ${o.currency} ${o.price > 0 ? o.price : 'Custom'}`)
+                      .join('\n');
+                    const sysPrompt = `You are the helpful WhatsApp sales assistant for ${brandName} (${lead.company.city || 'India'}). ${lead.company.tagline || ''}\nCatalog:\n${catalogText || lead.company.offeringNoun}\nReply in 1-3 short, friendly sentences. Never invent prices not in the catalog. Offer to schedule a ${lead.company.appointmentNoun || 'demo/visit'} if interested.`;
+                    const aiResp = await fetch('https://api.openai.com/v1/chat/completions', {
+                      method: 'POST',
+                      headers: { Authorization: `Bearer ${openaiKey}`, 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        model: 'gpt-4.1-mini',
+                        temperature: 0.4,
+                        max_tokens: 180,
+                        messages: [
+                          { role: 'system', content: sysPrompt },
+                          { role: 'user', content: `Customer ${lead.name} asked: ${textBody}` },
+                        ],
+                      }),
+                    });
+                    const aiData: any = await aiResp.json().catch(() => ({}));
+                    const replyMsg = aiData?.choices?.[0]?.message?.content?.trim();
+                    if (!replyMsg) return;
+                    const sendRes = await sendMetaFreeformText({ phoneNumberId: phoneNumId, to: replyToPhone, text: replyMsg });
+                    const outLog = await prisma.whatsAppMessageLog.create({
+                      data: {
+                        companyId: lead.companyId,
+                        leadId: lead.id,
+                        direction: 'OUTBOUND',
+                        eventType: 'ai_reply',
+                        messageBody: replyMsg,
+                        metaMessageId: sendRes.metaMessageId || null,
+                        status: sendRes.ok ? 'SENT' : 'FAILED',
+                        errorMessage: sendRes.ok ? null : sendRes.error || null,
+                        idempotencyKey: `${lead.companyId}:${lead.id}:aireply:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`,
+                      },
+                    });
+                    eventService.broadcast('whatsapp_message', { companySlug: lead.company.slug, leadId: lead.id, log: outLog }, lead.company.slug);
+                  })
+                  .catch((err) => console.error('[WhatsApp] ai_whatsapp_reply failed:', err?.message || err));
+              }
             }
           }
 
@@ -646,12 +758,12 @@ export class WhatsAppService {
             { companySlug: lead.company.slug, leadId: lead.id, log, optOut, aiCallbackTriggered, buttonAction },
             lead.company.slug
           );
-          processed.push({ leadId: lead.id, companySlug: lead.company.slug, optOut, aiCallbackTriggered, buttonAction, msgId });
+          processed.push({ leadId: lead.id, companySlug: lead.company.slug, replyMode: lead.company.whatsappReplyMode, optOut, aiCallbackTriggered, buttonAction, msgId });
         }
       }
     }
 
-    return { success: true, processedCount: processed.length, processed };
+    return { success: true, matchedLead: processed.length > 0, processedCount: processed.length, processed };
   }
 }
 

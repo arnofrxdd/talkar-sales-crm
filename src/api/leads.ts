@@ -254,6 +254,70 @@ leadsRouter.post('/:id/whatsapp/brochure', async (req: Request, res: Response) =
   }
 });
 
+// POST /api/companies/:slug/leads/:id/whatsapp/quote - Send dynamic catalog quote via WhatsApp
+leadsRouter.post('/:id/whatsapp/quote', async (req: Request, res: Response) => {
+  try {
+    const { slug, id } = req.params;
+    const { offeringId } = req.body || {};
+    const result = await whatsappService.sendQuote(slug, id, offeringId ? String(offeringId) : undefined);
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/companies/:slug/leads/ingest/:source - Universal lead ingestion (IndiaMART, Meta Ads, Justdial, Webhook)
+leadsRouter.post('/ingest/:source', async (req: Request, res: Response) => {
+  try {
+    const { slug, source } = req.params;
+    const body = req.body || {};
+    const company = await prisma.company.findUnique({ where: { slug } });
+    if (!company) return res.status(404).json({ success: false, error: `Company "${slug}" not found` });
+
+    // Normalize IndiaMART / Meta Lead Ads / Justdial / Generic payloads
+    const rawPhone =
+      body.phone || body.SENDER_MOBILE || body.SENDER_MOBILE_ALT || body.mobile || body.phone_number || '';
+    const cleanPhone = sanitizePhone(String(rawPhone));
+    if (!cleanPhone) return res.status(400).json({ success: false, error: 'Phone number is required' });
+
+    const name = String(body.name || body.SENDER_NAME || body.full_name || 'Prospect').trim();
+    const email = body.email || body.SENDER_EMAIL || undefined;
+    const city = body.city || body.SENDER_CITY || body.SENDER_STATE || undefined;
+    const need = body.need || body.SUBJECT || body.QUERY_PRODUCT_NAME || body.product || undefined;
+    const notes = body.notes || body.QUERY_MESSAGE || undefined;
+    const sourceTag = String(source || 'WEBHOOK').toUpperCase();
+
+    let lead = await prisma.lead.findFirst({ where: { companyId: company.id, phone: cleanPhone } });
+    if (lead) {
+      lead = await prisma.lead.update({
+        where: { id: lead.id },
+        data: { name, email, city, need, notes, source: sourceTag },
+      });
+    } else {
+      lead = await prisma.lead.create({
+        data: { companyId: company.id, name, phone: cleanPhone, email, city, need, notes, source: sourceTag, temperature: 'WARM', stage: 'NEW' },
+      });
+    }
+
+    eventService.broadcast('lead_created', { companySlug: slug, lead }, slug);
+    whatsappService.dispatchEvent({ companyId: company.id, leadId: lead.id, eventType: 'new_enquiry' })
+      .catch((err) => console.error('[WhatsApp] ingest new_enquiry error:', err));
+
+    let aiCallResult = null;
+    if (body.autoAiCall) {
+      try {
+        aiCallResult = await salesService.triggerAiCall(slug, lead.id);
+      } catch (err: any) {
+        aiCallResult = { success: false, error: err.message };
+      }
+    }
+
+    res.status(201).json({ success: true, lead, aiCallResult });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 // POST /api/companies/:slug/leads/:id/whatsapp/reply - Send manual free-form reply inside 24h session window
 leadsRouter.post('/:id/whatsapp/reply', async (req: Request, res: Response) => {
   try {

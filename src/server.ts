@@ -10,7 +10,7 @@ import { offeringsRouter } from './api/offerings.js';
 import { leadsRouter } from './api/leads.js';
 import { appointmentsRouter, handleScheduleCallback } from './api/appointments.js';
 import { webhooksRouter } from './api/webhooks.js';
-import { enquiryFormsRouter, enquiryPublicRouter } from './api/enquiryForms.js';
+import { enquiryFormsRouter, enquiryPublicRouter, quotePublicRouter } from './api/enquiryForms.js';
 import { eventService } from './services/events.js';
 import { callbackScheduler } from './services/scheduler.js';
 
@@ -96,6 +96,7 @@ app.use('/api/companies/:slug/appointments', appointmentsRouter);
 app.use('/api/companies', companiesRouter);
 app.use('/api/webhooks', webhooksRouter);
 app.use('/enquiry', enquiryPublicRouter);
+app.use('/quote', quotePublicRouter);
 
 const DOMAIN = process.env.DOMAIN || 'salescrm.talkar.in';
 const baseUrl = process.env.NODE_ENV === 'production' || DOMAIN ? `https://${DOMAIN}` : `http://localhost:${PORT}`;

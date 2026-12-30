@@ -159,6 +159,7 @@ companiesRouter.patch('/:slug', async (req: Request, res: Response) => {
       whatsappLanguage,
       whatsappDefaultBrochureUrl,
       whatsappPhoneNumberId,
+      autoFollowUpEnabled,
     } = req.body;
     const data: Record<string, any> = {};
     if (workflowId !== undefined) data.workflowId = workflowId === null ? null : Number(workflowId);
@@ -178,6 +179,7 @@ companiesRouter.patch('/:slug', async (req: Request, res: Response) => {
     if (whatsappLanguage !== undefined) data.whatsappLanguage = String(whatsappLanguage);
     if (whatsappDefaultBrochureUrl !== undefined) data.whatsappDefaultBrochureUrl = whatsappDefaultBrochureUrl || null;
     if (whatsappPhoneNumberId !== undefined) data.whatsappPhoneNumberId = whatsappPhoneNumberId || null;
+    if (autoFollowUpEnabled !== undefined) data.autoFollowUpEnabled = Boolean(autoFollowUpEnabled);
 
     const company = await prisma.company.update({
       where: { slug },
